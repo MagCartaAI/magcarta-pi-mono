@@ -8,7 +8,7 @@ import type {
 	TextContent,
 	Tool,
 	ToolResultMessage,
-} from "@mariozechner/pi-ai";
+} from "@magcartaai/pi-ai";
 import type { Static, TSchema } from "@sinclair/typebox";
 import type { ToolRegistry } from "./connector/tool-registry.js";
 import type { ConnectorContext } from "./connector/types.js";

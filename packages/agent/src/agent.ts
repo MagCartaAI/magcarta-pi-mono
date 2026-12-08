@@ -12,7 +12,7 @@ import {
 	type TextContent,
 	type ThinkingBudgets,
 	type Transport,
-} from "@mariozechner/pi-ai";
+} from "@magcartaai/pi-ai";
 import { agentLoop, agentLoopContinue } from "./agent-loop.js";
 import type { ToolRegistry } from "./connector/tool-registry.js";
 import type { ConnectorContext } from "./connector/types.js";

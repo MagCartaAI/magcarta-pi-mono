@@ -3,7 +3,7 @@ import {
 	createAssistantMessageEventStream,
 	type Message,
 	type Model,
-} from "@mariozechner/pi-ai";
+} from "@magcartaai/pi-ai";
 import { expect, it, vi } from "vitest";
 import { agentLoop } from "../../src/agent-loop.js";
 import type { ConnectorContext, ConnectorEnvelope, ConnectorMode } from "../../src/connector/types.js";

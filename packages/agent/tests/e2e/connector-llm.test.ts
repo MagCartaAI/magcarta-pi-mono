@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Message, type Model } from "@mariozechner/pi-ai";
+import { type Message, type Model } from "@magcartaai/pi-ai";
 import { expect, it, vi } from "vitest";
 import { agentLoop } from "../../src/agent-loop.js";
 import type { ConnectorContext, LlmConnectorEnvelope, LlmInvokeRequest } from "../../src/connector/types.js";

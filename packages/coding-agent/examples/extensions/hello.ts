@@ -2,8 +2,8 @@
  * Hello Tool - Minimal custom tool example
  */
 
-import { Type } from "@mariozechner/pi-ai";
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { Type } from "@magcartaai/pi-ai";
+import type { ExtensionAPI } from "@magcartaai/pi-coding-agent";
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({

@@ -9,7 +9,7 @@
  * file stays focused on turn orchestration.
  */
 
-import type { AssistantMessage, EventStream, Message, TextContent, ToolCall } from "@mariozechner/pi-ai";
+import type { AssistantMessage, EventStream, Message, TextContent, ToolCall } from "@magcartaai/pi-ai";
 import type { ConnectorLlmResult, LlmInvokeRequest, LlmWireMessage } from "./connector/types.js";
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage } from "./types.js";
 
