@@ -1,7 +1,7 @@
 import "@mariozechner/mini-lit/dist/ThemeToggle.js";
-import { Agent, type AgentMessage } from "@mariozechner/pi-agent-core";
-import { getModel } from "@mariozechner/pi-ai";
-import type { AgentInterface, ArtifactsPanel, SandboxRuntimeProvider } from "@mariozechner/pi-web-ui";
+import { Agent, type AgentMessage } from "@magcartaai/pi-agent-core";
+import { getModel } from "@magcartaai/pi-ai";
+import type { AgentInterface, ArtifactsPanel, SandboxRuntimeProvider } from "@magcartaai/pi-web-ui";
 import {
 	type AgentState,
 	ApiKeyPromptDialog,
@@ -19,7 +19,7 @@ import {
 	SettingsDialog,
 	SettingsStore,
 	setAppStorage,
-} from "@mariozechner/pi-web-ui";
+} from "@magcartaai/pi-web-ui";
 import { html, render } from "lit";
 import { Bell, History, Plus, Settings } from "lucide";
 import "./app.css";

@@ -10,11 +10,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti } from "@mariozechner/jiti";
-import * as _bundledPiAgentCore from "@mariozechner/pi-agent-core";
-import * as _bundledPiAi from "@mariozechner/pi-ai";
-import * as _bundledPiAiOauth from "@mariozechner/pi-ai/oauth";
-import type { KeyId } from "@mariozechner/pi-tui";
-import * as _bundledPiTui from "@mariozechner/pi-tui";
+import * as _bundledPiAgentCore from "@magcartaai/pi-agent-core";
+import * as _bundledPiAi from "@magcartaai/pi-ai";
+import * as _bundledPiAiOauth from "@magcartaai/pi-ai/oauth";
+import type { KeyId } from "@magcartaai/pi-tui";
+import * as _bundledPiTui from "@magcartaai/pi-tui";
 // Static imports of packages that extensions may use.
 // These MUST be static so Bun bundles them into the compiled binary.
 // The virtualModules option then makes them available to extensions.
@@ -41,10 +41,15 @@ import type {
 /** Modules available to extensions via virtualModules (for compiled Bun binary) */
 const VIRTUAL_MODULES: Record<string, unknown> = {
 	"@sinclair/typebox": _bundledTypebox,
+	"@magcartaai/pi-agent-core": _bundledPiAgentCore,
 	"@mariozechner/pi-agent-core": _bundledPiAgentCore,
+	"@magcartaai/pi-tui": _bundledPiTui,
 	"@mariozechner/pi-tui": _bundledPiTui,
+	"@magcartaai/pi-ai": _bundledPiAi,
 	"@mariozechner/pi-ai": _bundledPiAi,
+	"@magcartaai/pi-ai/oauth": _bundledPiAiOauth,
 	"@mariozechner/pi-ai/oauth": _bundledPiAiOauth,
+	"@magcartaai/pi-coding-agent": _bundledPiCodingAgent,
 	"@mariozechner/pi-coding-agent": _bundledPiCodingAgent,
 };
 
@@ -74,10 +79,15 @@ function getAliases(): Record<string, string> {
 	};
 
 	_aliases = {
+		"@magcartaai/pi-coding-agent": packageIndex,
 		"@mariozechner/pi-coding-agent": packageIndex,
+		"@magcartaai/pi-agent-core": resolveWorkspaceOrImport("agent/dist/index.js", "@magcartaai/pi-agent-core"),
 		"@mariozechner/pi-agent-core": resolveWorkspaceOrImport("agent/dist/index.js", "@mariozechner/pi-agent-core"),
+		"@magcartaai/pi-tui": resolveWorkspaceOrImport("tui/dist/index.js", "@magcartaai/pi-tui"),
 		"@mariozechner/pi-tui": resolveWorkspaceOrImport("tui/dist/index.js", "@mariozechner/pi-tui"),
+		"@magcartaai/pi-ai": resolveWorkspaceOrImport("ai/dist/index.js", "@magcartaai/pi-ai"),
 		"@mariozechner/pi-ai": resolveWorkspaceOrImport("ai/dist/index.js", "@mariozechner/pi-ai"),
+		"@magcartaai/pi-ai/oauth": resolveWorkspaceOrImport("ai/dist/oauth.js", "@magcartaai/pi-ai/oauth"),
 		"@mariozechner/pi-ai/oauth": resolveWorkspaceOrImport("ai/dist/oauth.js", "@mariozechner/pi-ai/oauth"),
 		"@sinclair/typebox": typeboxRoot,
 	};

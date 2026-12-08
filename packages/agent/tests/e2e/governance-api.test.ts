@@ -57,7 +57,7 @@ it("rejects retired public configuration and events while preserving the connect
 		const retiredConfigFields = ["governance", "governanceContext", "envelopeBuilder"];
 		const retiredEventTypes = ["governance_evaluate", "governance_decision"];
 		await writeFile(consumerFile, [
-			'import type { AgentLoopConfig, AgentEvent, MagCartaProvider } from "@mariozechner/pi-agent-core";',
+			'import type { AgentLoopConfig, AgentEvent, MagCartaProvider } from "@magcartaai/pi-agent-core";',
 			"declare const config: AgentLoopConfig;",
 			"declare const provider: MagCartaProvider;",
 			"const currentConfig: AgentLoopConfig = { ...config, connectorProvider: provider };",

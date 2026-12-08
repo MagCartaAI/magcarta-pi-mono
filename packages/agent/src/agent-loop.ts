@@ -9,7 +9,7 @@ import {
 	EventStream,
 	streamSimple,
 	type ToolResultMessage,
-} from "@mariozechner/pi-ai";
+} from "@magcartaai/pi-ai";
 import { dispatchViaConnector } from "./connector-dispatch.js";
 import { executeToolCalls } from "./connector-tool-dispatch.js";
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, StreamFn } from "./types.js";

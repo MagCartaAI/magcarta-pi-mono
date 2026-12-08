@@ -3,7 +3,7 @@ import {
 	type EventStream,
 	type ToolResultMessage,
 	validateToolArguments,
-} from "@mariozechner/pi-ai";
+} from "@magcartaai/pi-ai";
 import { ConnectorEnvelopeBuilder } from "./connector/envelope-builder.js";
 import type { ClassificationChain, ConnectorActionId, ConnectorEnvelope } from "./connector/types.js";
 import type {
