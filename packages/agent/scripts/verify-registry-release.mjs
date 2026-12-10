@@ -75,11 +75,13 @@ if (registryVersion === PKG_VERSION) {
   const installed = join(projDir, "node_modules", PKG_NAME);
   if (existsSync(installed)) {
     try {
-      // The smoke subprocess imports the artifact's code, so run it without the credential
-      // in its environment: a malicious artifact must not read the token.
+      // The smoke subprocess imports the published artifact's code. A malicious or substituted
+      // artifact must not read host credentials, so the subprocess gets neither the token nor
+      // the real HOME: HOME points at the empty throwaway project dir, keeping npm/SSH/cloud
+      // config under the real home out of reach of the imported code.
       execFileSync("node", [join(pkgRoot, "scripts/assert-published-exports.mjs"), installed], {
         stdio: "pipe",
-        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+        env: { PATH: process.env.PATH, HOME: projDir, USERPROFILE: projDir },
       });
       ok("registry-installed artifact passes assert-published-exports (root sha256)");
     } catch (e) {

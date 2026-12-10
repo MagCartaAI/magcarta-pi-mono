@@ -239,7 +239,7 @@ if (tarball && existsSync(tarball)) {
       try {
         execFileSync("node", [join(pkgRoot, "scripts/assert-published-exports.mjs"), installed], {
           stdio: "pipe",
-          env: { PATH: process.env.PATH, HOME: process.env.HOME },
+          env: { PATH: process.env.PATH, HOME: projDir, USERPROFILE: projDir },
         });
         ok("installed artifact passes assert-published-exports (root Type + ./bedrock-provider)");
       } catch (e) {
