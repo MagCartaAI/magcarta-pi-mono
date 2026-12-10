@@ -147,9 +147,11 @@ jobs:
           cp "$(cat "$RUNNER_TEMP/tarball-ai")" "$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
           cp "$(cat "$RUNNER_TEMP/tarball-agent")" "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
           # The sealed digest must equal the pack-time pin — paranoid, but the copy must be exact.
+          # shasum -c expects the canonical format "<hash>  <filename>" (hash first, two spaces);
+          # the reverse order is rejected as "no properly formatted SHA checksum lines".
           {
-            echo "pi-ai.tgz  $AI_PINNED"
-            echo "pi-agent-core.tgz  $AGENT_PINNED"
+            echo "$AI_PINNED  pi-ai.tgz"
+            echo "$AGENT_PINNED  pi-agent-core.tgz"
           } > "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
           (cd "$RUNNER_TEMP/release-artifacts" && shasum -a 256 -c SHA256SUMS)
           cat "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
