@@ -58,9 +58,11 @@ function walkFiles(dir, base) {
 }
 
 function packInto(pkgDir, destDir) {
+  // Credential-free env: packing assembles files only and must never see the read token.
   const out = execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", destDir], {
     cwd: pkgDir,
     encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
   });
   const name = out.trim().split("\n").pop().trim();
   return join(destDir, name);
@@ -72,8 +74,10 @@ let aiTarball = null;
 // Build fresh first: the agent build also builds the linked pi-ai workspace, guaranteeing
 // both dist/ trees and both LICENSE copies exist even on a clean checkout. The subsequent
 // packs use --ignore-scripts, so they do not rebuild — they pack what this build produced.
+// Build and pack subprocesses must NOT inherit the registry credential.
+const SAFE_ENV = { PATH: process.env.PATH, HOME: process.env.HOME };
 try {
-  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe" });
+  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe", env: SAFE_ENV });
 } catch (e) {
   fail(`npm run build failed: ${(e.stderr || e.message).toString().slice(0, 200)}`);
 }
@@ -117,7 +121,8 @@ if (tarball && existsSync(tarball)) {
   const allFiles = walkFiles(exRoot, exRoot);
   let scopeHits = 0;
   for (const rel of allFiles) {
-    if (/\.(png|jpg|jpeg|gif|ico|woff|woff2|ttf|gz|zip|map)$/i.test(rel)) continue;
+    // .map sourcemaps are scanned too: UTF-8 JSON embedding sourcesContent can hide a leaked name.
+    if (/\.(png|jpg|jpeg|gif|ico|woff|woff2|ttf|gz|zip)$/i.test(rel)) continue;
     let text;
     try {
       text = readFileSync(join(exRoot, rel), "utf8");
@@ -142,6 +147,14 @@ if (tarball && existsSync(tarball)) {
 
   const packed = JSON.parse(readFileSync(join(exRoot, "package.json"), "utf8"));
   // The pi-ai dependency must be the caret range, never a file:/workspace: specifier.
+  if (JSON.stringify(packed.files) !== JSON.stringify(["dist", "README.md"])) {
+    fail(`files whitelist not exact: ${JSON.stringify(packed.files)} != ["dist","README.md"]`);
+  } else ok("files whitelist exact");
+  if (packed.main !== "./dist/index.js") fail(`main changed: ${packed.main}`);
+  if (packed.types !== "./dist/index.d.ts") fail(`types changed: ${packed.types}`);
+  if (packed.repository?.directory !== "packages/agent") {
+    fail(`repository.directory is '${packed.repository?.directory}', expected 'packages/agent'`);
+  }
   const piAiDep = packed.dependencies?.["@magcartaai/pi-ai"];
   if (piAiDep !== "^0.56.3") fail(`dependencies['@magcartaai/pi-ai'] is '${piAiDep}', expected '^0.56.3'`);
   else ok("dependencies['@magcartaai/pi-ai'] is ^0.56.3");

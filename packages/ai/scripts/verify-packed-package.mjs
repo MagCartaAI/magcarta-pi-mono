@@ -56,9 +56,12 @@ function walkFiles(dir, base) {
 // 1. Build fresh, then pack the real tarball. prepack (npm run build) is the compile step;
 // building explicitly here guarantees dist/ and the LICENSE copy exist even on a clean
 // checkout, and the subsequent `npm pack --ignore-scripts` does not rebuild — it packs the
-// artifact this command just produced.
+// artifact this command just produced. The build and pack subprocesses must NOT inherit the
+// registry credential: they only compile and assemble, and a dependency or build step must
+// never read PACKAGES_READ_TOKEN.
+const SAFE_ENV = { PATH: process.env.PATH, HOME: process.env.HOME };
 try {
-  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe" });
+  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe", env: SAFE_ENV });
 } catch (e) {
   fail(`npm run build failed: ${(e.stderr || e.message).toString().slice(0, 200)}`);
 }
@@ -68,6 +71,7 @@ try {
   const out = execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", packDir], {
     cwd: pkgRoot,
     encoding: "utf8",
+    env: SAFE_ENV,
   });
   const name = out.trim().split("\n").pop().trim();
   tarball = join(packDir, name);
@@ -112,7 +116,9 @@ if (tarball && existsSync(tarball)) {
   const allFiles = walkFiles(exRoot, exRoot);
   let scopeHits = 0;
   for (const rel of allFiles) {
-    if (/\.(png|jpg|jpeg|gif|ico|woff|woff2|ttf|gz|zip|map)$/i.test(rel)) continue;
+    // Scan every packed file, including .map sourcemaps: they are UTF-8 JSON embedding
+    // sourcesContent, so a leaked old-scope name in original source would hide there.
+    if (/\.(png|jpg|jpeg|gif|ico|woff|woff2|ttf|gz|zip)$/i.test(rel)) continue;
     let text;
     try {
       text = readFileSync(join(exRoot, rel), "utf8");
@@ -136,8 +142,30 @@ if (tarball && existsSync(tarball)) {
     } else ok("packed LICENSE equals workspace-root LICENSE");
   }
 
-  // 4. packed package.json: no file:/workspace: deps; publishConfig exact; scripts contract.
+  // 4. packed package.json: files whitelist, deps, publishConfig, scripts, export surface.
   const packed = JSON.parse(readFileSync(join(exRoot, "package.json"), "utf8"));
+  // files whitelist must be exact — a dropped entry (e.g. README.md) or an addition fails.
+  if (JSON.stringify(packed.files) !== JSON.stringify(EXPECTED_FILES)) {
+    fail(`files whitelist not exact: ${JSON.stringify(packed.files)} != ${JSON.stringify(EXPECTED_FILES)}`);
+  } else ok("files whitelist exact");
+  // export-surface preservation: main/types/bin exact, and every exports entry must keep its
+  // condition order (types before import) — a reorder redirects consumer type resolution.
+  if (packed.main !== "./dist/index.js") fail(`main changed: ${packed.main}`);
+  if (packed.types !== "./dist/index.d.ts") fail(`types changed: ${packed.types}`);
+  if (packed.bin?.["pi-ai"] !== "./dist/cli.js") fail(`bin['pi-ai'] changed: ${packed.bin?.["pi-ai"]}`);
+  const expKeys = Object.keys(packed.exports || {});
+  for (const key of [".", "./oauth", "./bedrock-provider"]) {
+    if (!expKeys.includes(key)) fail(`exports key missing: ${key}`);
+    else {
+      const condKeys = Object.keys(packed.exports[key] || {});
+      if (condKeys.join(",") !== "types,import") {
+        fail(`exports['${key}'] condition order/targets changed: ${condKeys.join(",")} (expected types,import)`);
+      }
+    }
+  }
+  if (packed.repository?.directory !== "packages/ai") {
+    fail(`repository.directory is '${packed.repository?.directory}', expected 'packages/ai'`);
+  }
   for (const sec of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
     for (const [k, v] of Object.entries(packed[sec] || {})) {
       if (/^(file|workspace):/.test(v)) fail(`${sec}.${k} uses ${v.split(":")[0]}: specifier`);
