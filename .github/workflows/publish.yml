@@ -30,13 +30,14 @@ env:
   FORCE_COLOR: 0
 
 jobs:
-  publish:
-    name: Build, validate, publish fork packages
+  build:
+    name: Build and validate fork packages
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    environment: release
-    # The job needs contents: read for actions/checkout. Declared explicitly (not a bare
-    # permissions: {}) so the envelope is exactly contents: read.
+    # No protected environment and no write token here: this job executes package and
+    # dependency code during build/validate, so it must be secretless. It produces
+    # digest-recorded validated tarballs; the separate publish job re-verifies the digest on a
+    # fresh runner before any credential is present.
     permissions:
       contents: read
     steps:
@@ -61,7 +62,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
         with:
-          node-version: "22"
+          node-version: "22.11.0"
           registry-url: https://npm.pkg.github.com
           scope: "@magcartaai"
 
@@ -88,12 +89,11 @@ jobs:
       - name: Install workspace (no lifecycle scripts)
         # Monorepo: install once at the root so the workspace links (pi-ai <- agent) resolve
         # and the single root lockfile governs. --ignore-scripts keeps publish authority away
-        # from dependency lifecycle hooks.
+        # from dependency lifecycle hooks. No registry token is needed: every @magcartaai/pi-*
+        # dependency is a workspace link resolved locally, and third-party deps come from
+        # public npm, so this build job stays free of the write token entirely.
         working-directory: .
         run: npm ci --ignore-scripts
-        env:
-          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
 
       - name: Build pi-ai
         working-directory: packages/ai
@@ -150,13 +150,74 @@ jobs:
             --expect-version "$EXPECTED_VERSION" \
             dist README.md LICENSE
 
+      # This job executes package code during validation (the smoke import loads the artifact
+      # and its dependencies). It therefore must NOT hold the write token, and the publish must
+      # happen on a fresh runner that never ran package code. Here we record the tamper-evident
+      # digest of each validated tarball and upload the exact validated bytes as a workflow
+      # artifact; the publish job re-verifies the digest before publishing, so a compromised
+      # dependency here cannot swap what reaches the registry.
+      - name: Digest and stage validated tarballs
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          AI_TGZ="$(cat "$RUNNER_TEMP/tarball-ai")"
+          AGENT_TGZ="$(cat "$RUNNER_TEMP/tarball-agent")"
+          cp "$AI_TGZ" "$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
+          cp "$AGENT_TGZ" "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
+          {
+            echo "pi-ai.tgz  $(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
+            echo "pi-agent-core.tgz  $(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
+          } > "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+          cat "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+
+      - name: Upload validated release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release-artifacts
+          # No persistence beyond the run; these are publish inputs, not a long-lived store.
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish fork packages (fresh runner)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The protected environment gates THIS job — the one that holds the write token — so the
+    # approval controls exactly the credential-bearing step, and it runs on a runner that has
+    # never executed package or dependency code.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: "22.11.0"
+          registry-url: https://npm.pkg.github.com
+          scope: "@magcartaai"
+
+      - name: Download validated release artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release-artifacts
+
+      - name: Verify artifact digests
+        # The publish job executes no package code; the only input is the digest-verified
+        # tarball. If the bytes differ from what the secretless build job validated, abort —
+        # the artifact transfer is the trust boundary.
+        working-directory: .
+        run: |
+          cd "$RUNNER_TEMP/release-artifacts"
+          shasum -a 256 -c SHA256SUMS
+
       - name: Publish pi-ai
-        working-directory: packages/ai
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-          CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
           BASH_ENV: ""
           ENV: ""
           LD_PRELOAD: ""
@@ -165,15 +226,12 @@ jobs:
           NODE_OPTIONS: ""
           NODE_PATH: ""
         run: |
-          # Restore pre-build PATH so a GITHUB_PATH entry written during build cannot shadow
-          # npm/node with an attacker shim in this step, where the write token is present.
-          if [ -n "$CLEAN_PATH" ]; then
-            export PATH="$CLEAN_PATH"
-          fi
+          # This job never ran build/test, so PATH is already the runner default; no GITHUB_PATH
+          # entries from package code can exist here. Publish the digest-verified tarball.
+          TGZ="$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
+          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
           # Skip if this exact version is already in the registry — a rerun after a partial
           # release (pi-ai published, agent failed) must not fail on the duplicate publish.
-          TGZ="$(cat "$RUNNER_TEMP/tarball-ai")"
-          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
           if npm view "@magcartaai/pi-ai@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
             echo "pi-ai@$VER already published — skipping (idempotent retry)"
           else
@@ -182,12 +240,10 @@ jobs:
 
       - name: Publish pi-agent-core
         # pi-ai must already be in the registry: the agent's dependency resolves there.
-        working-directory: packages/agent
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-          CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
           BASH_ENV: ""
           ENV: ""
           LD_PRELOAD: ""
@@ -196,10 +252,7 @@ jobs:
           NODE_OPTIONS: ""
           NODE_PATH: ""
         run: |
-          if [ -n "$CLEAN_PATH" ]; then
-            export PATH="$CLEAN_PATH"
-          fi
-          TGZ="$(cat "$RUNNER_TEMP/tarball-agent")"
+          TGZ="$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
           VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
           if npm view "@magcartaai/pi-agent-core@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
             echo "pi-agent-core@$VER already published — skipping (idempotent retry)"
