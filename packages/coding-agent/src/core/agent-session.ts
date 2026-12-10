@@ -15,14 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type {
-	Agent,
-	AgentEvent,
-	AgentMessage,
-	AgentState,
-	AgentTool,
-	ThinkingLevel,
-} from "@magcartaai/pi-agent-core";
+import type { Agent, AgentEvent, AgentMessage, AgentState, AgentTool, ThinkingLevel } from "@magcartaai/pi-agent-core";
 import type { AssistantMessage, ImageContent, Message, Model, TextContent } from "@magcartaai/pi-ai";
 import { isContextOverflow, modelsAreEqual, resetApiProviders, supportsXhigh } from "@magcartaai/pi-ai";
 import { getDocsPath } from "../config.js";

@@ -1,6 +1,6 @@
-import { i18n } from "@mariozechner/mini-lit";
 import type { AgentTool } from "@magcartaai/pi-agent-core";
 import type { ToolResultMessage } from "@magcartaai/pi-ai";
+import { i18n } from "@mariozechner/mini-lit";
 import { type Static, Type } from "@sinclair/typebox";
 import { html } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
