@@ -25,6 +25,22 @@ try {
   process.exit(1);
 }
 
+// A target must stay inside the package: a manifest entry like "../../workspace/payload.mjs"
+// would otherwise resolve outside pkgRoot and import attacker-controlled code. Require a
+// "./"-prefixed, non-escaping target and reject anything that resolves outside the root.
+function resolveContainedTarget(rel, label) {
+  if (typeof rel !== "string" || !rel.startsWith("./")) {
+    fail(`${label} target is not a './'-relative path: ${rel}`);
+    return null;
+  }
+  const abs = resolve(pkgRoot, rel);
+  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + "/")) {
+    fail(`${label} target escapes the package root: ${rel}`);
+    return null;
+  }
+  return abs;
+}
+
 // Declaration and runtime targets come from the manifest itself. A manifest missing main or
 // types is a defect — fail rather than fall back to a hardcoded path that would mask it.
 if (!manifest.main) {
@@ -34,18 +50,25 @@ if (!manifest.types) {
   fail("package.json has no types entry");
 }
 const typesTarget = manifest.types || "./dist/index.d.ts";
-if (manifest.types && !existsSync(join(pkgRoot, typesTarget))) {
-  fail(`declaration target missing: ${typesTarget}`);
+if (manifest.types) {
+  const typesAbs = resolveContainedTarget(typesTarget, "declaration");
+  if (typesAbs && !existsSync(typesAbs)) {
+    fail(`declaration target missing: ${typesTarget}`);
+  }
 }
 const rootRel = manifest.main || "./dist/index.js";
-if (manifest.main && !existsSync(join(pkgRoot, rootRel))) {
-  fail(`main resolves to a missing file in the artifact: ${rootRel}`);
+let rootAbs = null;
+if (manifest.main) {
+  rootAbs = resolveContainedTarget(rootRel, "main");
+  if (rootAbs && !existsSync(rootAbs)) {
+    fail(`main resolves to a missing file in the artifact: ${rootRel}`);
+  }
 }
 
 let mod = null;
-if (existsSync(join(pkgRoot, rootRel))) {
+if (rootAbs && existsSync(rootAbs)) {
   try {
-    mod = await import(pathToFileURL(join(pkgRoot, rootRel)).href);
+    mod = await import(pathToFileURL(rootAbs).href);
   } catch (e) {
     fail(`root entry ${rootRel} does not import cleanly: ${e.message.slice(0, 160)}`);
   }

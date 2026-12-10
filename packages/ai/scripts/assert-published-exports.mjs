@@ -54,8 +54,25 @@ function collectTargets() {
   return out;
 }
 
+// A target must stay inside the package: a manifest entry like "../../workspace/payload.mjs"
+// would otherwise resolve outside pkgRoot and import attacker-controlled code. Require a
+// "./"-prefixed, non-escaping target and reject anything that resolves outside the root.
+function resolveContainedTarget(rel, label) {
+  if (typeof rel !== "string" || !rel.startsWith("./")) {
+    fail(`${label} target is not a './'-relative path: ${rel}`);
+    return null;
+  }
+  const abs = resolve(pkgRoot, rel);
+  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + "/")) {
+    fail(`${label} target escapes the package root: ${rel}`);
+    return null;
+  }
+  return abs;
+}
+
 async function importEntry(rel, label) {
-  const abs = join(pkgRoot, rel);
+  const abs = resolveContainedTarget(rel, label);
+  if (!abs) return null;
   if (!existsSync(abs)) {
     fail(`${label} resolves to a missing file in the artifact: ${rel}`);
     return null;
@@ -84,7 +101,8 @@ for (const t of targets) {
   }
   // declaration target: exists, not imported.
   if (t.typesTarget) {
-    if (!existsSync(join(pkgRoot, t.typesTarget))) {
+    const typesAbs = resolveContainedTarget(t.typesTarget, `declaration ${t.key}`);
+    if (typesAbs && !existsSync(typesAbs)) {
       fail(`declaration target missing for ${t.key}: ${t.typesTarget}`);
     }
   }

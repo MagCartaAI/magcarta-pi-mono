@@ -152,6 +152,12 @@ if (tarball && existsSync(tarball)) {
   } else ok("files whitelist exact");
   if (packed.main !== "./dist/index.js") fail(`main changed: ${packed.main}`);
   if (packed.types !== "./dist/index.d.ts") fail(`types changed: ${packed.types}`);
+  // Agent resolves through main/types only; an exports map would override main resolution for
+  // consumers (Node prefers exports over main), redirecting the package to a different entry
+  // while main still points at index.js. There must be no exports map at all.
+  if (packed.exports !== undefined) {
+    fail(`unexpected exports map present (would override main resolution): ${JSON.stringify(packed.exports)}`);
+  }
   if (packed.repository?.directory !== "packages/agent") {
     fail(`repository.directory is '${packed.repository?.directory}', expected 'packages/agent'`);
   }
@@ -163,8 +169,15 @@ if (tarball && existsSync(tarball)) {
       if (/^(file|workspace):/.test(v)) fail(`${sec}.${k} uses ${v.split(":")[0]}: specifier`);
     }
   }
+  // publishConfig exact: exactly these two keys — an extra `tag` is honored by npm publish and
+  // would silently redirect the release channel.
   const pc = packed.publishConfig || {};
-  if (pc.access !== "restricted" || pc.registry !== "https://npm.pkg.github.com/") {
+  const pcKeys = Object.keys(pc).sort();
+  if (
+    pcKeys.join(",") !== "access,registry" ||
+    pc.access !== "restricted" ||
+    pc.registry !== "https://npm.pkg.github.com/"
+  ) {
     fail(`publishConfig not exact: ${JSON.stringify(pc)}`);
   } else ok("publishConfig exact (restricted, GitHub Packages)");
   const scripts = packed.scripts || {};

@@ -153,16 +153,17 @@ if (tarball && existsSync(tarball)) {
   if (packed.main !== "./dist/index.js") fail(`main changed: ${packed.main}`);
   if (packed.types !== "./dist/index.d.ts") fail(`types changed: ${packed.types}`);
   if (packed.bin?.["pi-ai"] !== "./dist/cli.js") fail(`bin['pi-ai'] changed: ${packed.bin?.["pi-ai"]}`);
-  const expKeys = Object.keys(packed.exports || {});
-  for (const key of [".", "./oauth", "./bedrock-provider"]) {
-    if (!expKeys.includes(key)) fail(`exports key missing: ${key}`);
-    else {
-      const condKeys = Object.keys(packed.exports[key] || {});
-      if (condKeys.join(",") !== "types,import") {
-        fail(`exports['${key}'] condition order/targets changed: ${condKeys.join(",")} (expected types,import)`);
-      }
-    }
-  }
+  // export-surface preservation: exact equality on the whole exports object, same strictness
+  // as EXPECTED_FILES. A retargeted target (import→index.js), an extra "./cli" key, or a
+  // reordered condition must all fail — key/name-only comparison misses every one of those.
+  const EXPECTED_EXPORTS = {
+    ".": { types: "./dist/index.d.ts", import: "./dist/index.js" },
+    "./oauth": { types: "./dist/oauth.d.ts", import: "./dist/oauth.js" },
+    "./bedrock-provider": { types: "./bedrock-provider.d.ts", import: "./bedrock-provider.js" },
+  };
+  if (JSON.stringify(packed.exports) !== JSON.stringify(EXPECTED_EXPORTS)) {
+    fail(`exports map not exact: ${JSON.stringify(packed.exports)}`);
+  } else ok("exports map exact");
   if (packed.repository?.directory !== "packages/ai") {
     fail(`repository.directory is '${packed.repository?.directory}', expected 'packages/ai'`);
   }
@@ -171,8 +172,15 @@ if (tarball && existsSync(tarball)) {
       if (/^(file|workspace):/.test(v)) fail(`${sec}.${k} uses ${v.split(":")[0]}: specifier`);
     }
   }
+  // publishConfig exact: exactly these two keys, nothing more — an extra `tag:"beta"` is
+  // honored by npm publish and would silently redirect the release channel.
   const pc = packed.publishConfig || {};
-  if (pc.access !== "restricted" || pc.registry !== "https://npm.pkg.github.com/") {
+  const pcKeys = Object.keys(pc).sort();
+  if (
+    pcKeys.join(",") !== "access,registry" ||
+    pc.access !== "restricted" ||
+    pc.registry !== "https://npm.pkg.github.com/"
+  ) {
     fail(`publishConfig not exact: ${JSON.stringify(pc)}`);
   } else ok("publishConfig exact (restricted, GitHub Packages)");
   const scripts = packed.scripts || {};
