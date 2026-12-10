@@ -1,0 +1,179 @@
+# Publishes the two magcarta-pi-mono fork leaf packages — @magcartaai/pi-ai and
+# @magcartaai/pi-agent-core — to GitHub Packages. pi-mono is an npm workspaces monorepo:
+# deps hoist to one root lockfile, node_modules live at the root, and the agent build
+# compiles against the pi-ai workspace link. The one-package-per-repo reusable workflow in
+# magcarta-contracts is contractually NOT for monorepos, so this is the fork's own publish
+# path. It reuses the shared security helpers (release-gate.mjs, check-tarball.mjs) checked
+# out from MagCartaAI/magcarta-contracts@v1, but drives the monorepo install/build itself.
+#
+# Trigger: push of tag v<shared-version> (both packages share one version, so one tag names
+# both), or manual workflow_dispatch on such a tag. Release authorization is GitHub
+# environment protection on the publish job; the release gate verifies tag == version ==
+# checkout commit. pi-ai publishes before pi-agent-core because the agent depends on it.
+#
+# Credential model (mirrors the reusable workflow): install is authenticated by the write
+# token from the packages-token secret (write:packages includes read). npm ci runs
+# --ignore-scripts so no dependency lifecycle hook executes while publish authority is
+# present. NODE_AUTH_TOKEN is exported ONLY on each publish step's environment.
+
+name: publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_COLOR: 0
+
+jobs:
+  publish:
+    name: Build, validate, publish fork packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: release
+    # The job needs contents: read for actions/checkout. Declared explicitly (not a bare
+    # permissions: {}) so the envelope is exactly contents: read.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout caller at tagged ref
+        uses: actions/checkout@v4
+
+      - name: Checkout shared helpers (magcarta-contracts @v1)
+        uses: actions/checkout@v4
+        with:
+          repository: MagCartaAI/magcarta-contracts
+          ref: v1
+          path: .publish-helpers
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://npm.pkg.github.com
+          scope: "@magcartaai"
+
+      - name: Release authorization gate
+        id: gate
+        working-directory: packages/ai
+        env:
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF: ${{ github.ref }}
+          CHECKOUT_COMMIT: ${{ github.sha }}
+        run: |
+          # Both fork packages share one version; reading packages/ai authorizes the tag.
+          # The agent's own identity is enforced separately by check-tarball identity flags.
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/release-gate.mjs" \
+            --ref-type "$RELEASE_REF_TYPE" \
+            --ref "$RELEASE_REF" \
+            --pkg-dir . \
+            --checkout-commit "$CHECKOUT_COMMIT"
+          # Capture clean PATH AFTER the gate script (GITHUB_OUTPUT is last-write-wins, so this
+          # shell write is authoritative even against a crafted manifest). Outputs are
+          # runner-held, not workspace-writable, so build/test cannot tamper with them later.
+          echo "cleanpath=$PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Install workspace (no lifecycle scripts)
+        # Monorepo: install once at the root so the workspace links (pi-ai <- agent) resolve
+        # and the single root lockfile governs. --ignore-scripts keeps publish authority away
+        # from dependency lifecycle hooks.
+        working-directory: .
+        run: npm ci --ignore-scripts
+        env:
+          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
+          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
+
+      - name: Build pi-ai
+        working-directory: packages/ai
+        run: npm run build
+
+      - name: Build pi-agent-core
+        # The agent build compiles against the pi-ai workspace link, whose types target is
+        # dist/index.d.ts built in the previous step.
+        working-directory: packages/agent
+        run: npm run build
+
+      - name: Pack pi-ai (no rebuild)
+        working-directory: packages/ai
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack-ai"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack-ai"
+          find "$RUNNER_TEMP/pack-ai" -name '*.tgz' -maxdepth 1 | head -1 > "$RUNNER_TEMP/tarball-ai"
+          echo "packed: $(cat "$RUNNER_TEMP/tarball-ai")"
+
+      - name: Pack pi-agent-core (no rebuild)
+        working-directory: packages/agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack-agent"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack-agent"
+          find "$RUNNER_TEMP/pack-agent" -name '*.tgz' -maxdepth 1 | head -1 > "$RUNNER_TEMP/tarball-agent"
+          echo "packed: $(cat "$RUNNER_TEMP/tarball-agent")"
+
+      - name: Validate pi-ai tarball
+        working-directory: packages/ai
+        env:
+          EXPECTED_VERSION: ${{ steps.gate.outputs.version }}
+          EXPECTED_NAME: "@magcartaai/pi-ai"
+        run: |
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
+            "$(cat "$RUNNER_TEMP/tarball-ai")" \
+            --assert-script scripts/assert-published-exports.mjs \
+            --expect-name "$EXPECTED_NAME" \
+            --expect-version "$EXPECTED_VERSION" \
+            dist bedrock-provider.js bedrock-provider.d.ts README.md LICENSE
+
+      - name: Validate pi-agent-core tarball
+        working-directory: packages/agent
+        env:
+          EXPECTED_VERSION: ${{ steps.gate.outputs.version }}
+          EXPECTED_NAME: "@magcartaai/pi-agent-core"
+        run: |
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
+            "$(cat "$RUNNER_TEMP/tarball-agent")" \
+            --assert-script scripts/assert-published-exports.mjs \
+            --expect-name "$EXPECTED_NAME" \
+            --expect-version "$EXPECTED_VERSION" \
+            dist README.md LICENSE
+
+      - name: Publish pi-ai
+        working-directory: packages/ai
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
+          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
+          CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
+          BASH_ENV: ""
+          ENV: ""
+          LD_PRELOAD: ""
+          LD_AUDIT: ""
+          LD_LIBRARY_PATH: ""
+        run: |
+          # Restore pre-build PATH so a GITHUB_PATH entry written during build cannot shadow
+          # npm/node with an attacker shim in this step, where the write token is present.
+          if [ -n "$CLEAN_PATH" ]; then
+            export PATH="$CLEAN_PATH"
+          fi
+          npm publish "$(cat "$RUNNER_TEMP/tarball-ai")" --access restricted --ignore-scripts
+
+      - name: Publish pi-agent-core
+        # pi-ai must already be in the registry: the agent's dependency resolves there.
+        working-directory: packages/agent
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
+          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
+          CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
+          BASH_ENV: ""
+          ENV: ""
+          LD_PRELOAD: ""
+          LD_AUDIT: ""
+          LD_LIBRARY_PATH: ""
+        run: |
+          if [ -n "$CLEAN_PATH" ]; then
+            export PATH="$CLEAN_PATH"
+          fi
+          npm publish "$(cat "$RUNNER_TEMP/tarball-agent")" --access restricted --ignore-scripts
