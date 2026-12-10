@@ -53,7 +53,15 @@ function walkFiles(dir, base) {
   return out;
 }
 
-// 1. Pack the real tarball into a temp dir.
+// 1. Build fresh, then pack the real tarball. prepack (npm run build) is the compile step;
+// building explicitly here guarantees dist/ and the LICENSE copy exist even on a clean
+// checkout, and the subsequent `npm pack --ignore-scripts` does not rebuild — it packs the
+// artifact this command just produced.
+try {
+  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe" });
+} catch (e) {
+  fail(`npm run build failed: ${(e.stderr || e.message).toString().slice(0, 200)}`);
+}
 const packDir = mkdtempSync(join(tmpdir(), "pack-ver-"));
 let tarball;
 try {
@@ -68,7 +76,6 @@ try {
 }
 console.log(`packed: ${tarball || "(none)"}`);
 
-let installSkipped = false;
 if (tarball && existsSync(tarball)) {
   const listing = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
     .split("\n")
@@ -141,21 +148,31 @@ if (tarball && existsSync(tarball)) {
     fail(`publishConfig not exact: ${JSON.stringify(pc)}`);
   } else ok("publishConfig exact (restricted, GitHub Packages)");
   const scripts = packed.scripts || {};
+  const scriptsFailuresBefore = failures.length;
   if (scripts.prepack !== "npm run build") fail(`prepack != 'npm run build': ${scripts.prepack}`);
   if (scripts.prepublishOnly) fail("prepublishOnly present (must be removed)");
+  // Publish-time lifecycle hooks run with the publish/install credential in env — a packed
+  // postinstall/install/preinstall is a credential-exfiltration path. Reject them outright.
+  const dangerous = ["preinstall", "install", "postinstall", "prepublish", "prepublishOnly", "publish", "postpublish"].filter(
+    (k) => scripts[k],
+  );
+  if (dangerous.length) fail(`publish/install-time lifecycle script(s) in packed manifest: ${dangerous.join(", ")}`);
   const buildGraph = [scripts.build, scripts.prepack, scripts["copy-license"]].filter(Boolean).join(" ");
   if (/assert-published-exports/.test(buildGraph)) fail("build graph invokes smoke script");
-  if (/generate-models/.test(scripts.build || "")) fail("build invokes generate-models (must be split out)");
+  if (/generate-models/.test(buildGraph)) fail("build graph invokes generate-models (must be split out)");
   // repository must name the MagCarta fork, not upstream.
   if (!/MagCartaAI\/magcarta-pi-mono/.test(packed.repository?.url || "")) {
     fail(`repository.url is not the MagCarta fork: ${packed.repository?.url}`);
   } else ok("repository names MagCartaAI/magcarta-pi-mono");
-  ok("scripts contract holds (prepack build-only, no smoke, no prepublishOnly)");
+  if (failures.length === scriptsFailuresBefore) {
+    ok("scripts contract holds (prepack build-only, no smoke, no prepublishOnly)");
+  }
 
   // 5. Install the tarball into an empty project with only the repo-root committed .npmrc.
+  // The install/consumer checks are a hard requirement, not optional: without the read token
+  // they cannot run, and a verifier that skips them proves nothing — so fail closed.
   if (!process.env.PACKAGES_READ_TOKEN) {
-    installSkipped = true;
-    console.error("  SKIP install: PACKAGES_READ_TOKEN not set in environment");
+    fail("PACKAGES_READ_TOKEN not set — cannot run the install/consumer checks (they are required)");
   } else {
     const projDir = mkdtempSync(join(tmpdir(), "pack-install-"));
     writeFileSync(
@@ -164,7 +181,9 @@ if (tarball && existsSync(tarball)) {
     );
     cpSync(join(repoRoot, ".npmrc"), join(projDir, ".npmrc"));
     try {
-      execFileSync("npm", ["install", "--no-audit", "--no-fund", tarball], {
+      // --ignore-scripts: a tarball carrying a postinstall hook must never execute it here
+      // with the read token in env. The artifact is library code exercised by import below.
+      execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball], {
         cwd: projDir,
         encoding: "utf8",
         stdio: "pipe",
@@ -176,12 +195,15 @@ if (tarball && existsSync(tarball)) {
     }
 
     // 6. Exercise consumer operations against the installed copy through the checkout's
-    // assert-published-exports.mjs.
+    // assert-published-exports.mjs. The smoke subprocess imports the artifact's code, so it
+    // must run WITHOUT the credential in its environment — a malicious artifact must not read
+    // PACKAGES_READ_TOKEN from a process that imports it. Pass only what the import needs.
     const installed = join(projDir, "node_modules", PKG_NAME);
     if (existsSync(installed)) {
       try {
         execFileSync("node", [join(pkgRoot, "scripts/assert-published-exports.mjs"), installed], {
           stdio: "pipe",
+          env: { PATH: process.env.PATH, HOME: process.env.HOME },
         });
         ok("installed artifact passes assert-published-exports (root Type + ./bedrock-provider)");
       } catch (e) {
@@ -201,8 +223,4 @@ if (failures.length) {
   console.error(`verify-packed-package: FAIL (${failures.length} failures)`);
   process.exit(1);
 }
-console.log(
-  installSkipped
-    ? "verify-packed-package: OK — tarball complete, forbidden-free (install/load checks SKIPPED: no PACKAGES_READ_TOKEN)"
-    : "verify-packed-package: OK — tarball complete, forbidden-free, installs and loads",
-);
+console.log("verify-packed-package: OK — tarball complete, forbidden-free, installs and loads");

@@ -41,17 +41,17 @@ jobs:
       contents: read
     steps:
       - name: Checkout caller at tagged ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Checkout shared helpers (magcarta-contracts @v1)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: MagCartaAI/magcarta-contracts
           ref: v1
           path: .publish-helpers
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           registry-url: https://npm.pkg.github.com
@@ -114,27 +114,30 @@ jobs:
           echo "packed: $(cat "$RUNNER_TEMP/tarball-agent")"
 
       - name: Validate pi-ai tarball
-        working-directory: packages/ai
+        # working-directory must be the repo root: check-tarball symlinks cwd/node_modules
+        # into the extraction tree so the artifact's runtime deps resolve, and in this
+        # monorepo those deps hoist to the ROOT node_modules — packages/ai has none.
+        working-directory: .
         env:
           EXPECTED_VERSION: ${{ steps.gate.outputs.version }}
           EXPECTED_NAME: "@magcartaai/pi-ai"
         run: |
           node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
             "$(cat "$RUNNER_TEMP/tarball-ai")" \
-            --assert-script scripts/assert-published-exports.mjs \
+            --assert-script packages/ai/scripts/assert-published-exports.mjs \
             --expect-name "$EXPECTED_NAME" \
             --expect-version "$EXPECTED_VERSION" \
             dist bedrock-provider.js bedrock-provider.d.ts README.md LICENSE
 
       - name: Validate pi-agent-core tarball
-        working-directory: packages/agent
+        working-directory: .
         env:
           EXPECTED_VERSION: ${{ steps.gate.outputs.version }}
           EXPECTED_NAME: "@magcartaai/pi-agent-core"
         run: |
           node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
             "$(cat "$RUNNER_TEMP/tarball-agent")" \
-            --assert-script scripts/assert-published-exports.mjs \
+            --assert-script packages/agent/scripts/assert-published-exports.mjs \
             --expect-name "$EXPECTED_NAME" \
             --expect-version "$EXPECTED_VERSION" \
             dist README.md LICENSE

@@ -61,7 +61,7 @@ if (registryVersion !== null) {
 if (registryVersion === PKG_VERSION) {
   const exact = `${PKG_NAME}@${PKG_VERSION}`;
   try {
-    execFileSync("npm", ["install", "--no-audit", "--no-fund", exact], {
+    execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", exact], {
       cwd: projDir,
       encoding: "utf8",
       stdio: "pipe",
@@ -75,8 +75,11 @@ if (registryVersion === PKG_VERSION) {
   const installed = join(projDir, "node_modules", PKG_NAME);
   if (existsSync(installed)) {
     try {
+      // The smoke subprocess imports the artifact's code, so run it without the credential
+      // in its environment: a malicious artifact must not read the token.
       execFileSync("node", [join(pkgRoot, "scripts/assert-published-exports.mjs"), installed], {
         stdio: "pipe",
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
       });
       ok("registry-installed artifact passes assert-published-exports (root sha256)");
     } catch (e) {

@@ -69,6 +69,14 @@ function packInto(pkgDir, destDir) {
 const packDir = mkdtempSync(join(tmpdir(), "pack-ver-"));
 let tarball;
 let aiTarball = null;
+// Build fresh first: the agent build also builds the linked pi-ai workspace, guaranteeing
+// both dist/ trees and both LICENSE copies exist even on a clean checkout. The subsequent
+// packs use --ignore-scripts, so they do not rebuild — they pack what this build produced.
+try {
+  execFileSync("npm", ["run", "build"], { cwd: pkgRoot, encoding: "utf8", stdio: "pipe" });
+} catch (e) {
+  fail(`npm run build failed: ${(e.stderr || e.message).toString().slice(0, 200)}`);
+}
 try {
   tarball = packInto(pkgRoot, packDir);
 } catch (e) {
@@ -76,7 +84,6 @@ try {
 }
 console.log(`packed: ${tarball || "(none)"}`);
 
-let installSkipped = false;
 if (tarball && existsSync(tarball)) {
   const listing = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
     .split("\n")
@@ -148,18 +155,26 @@ if (tarball && existsSync(tarball)) {
     fail(`publishConfig not exact: ${JSON.stringify(pc)}`);
   } else ok("publishConfig exact (restricted, GitHub Packages)");
   const scripts = packed.scripts || {};
+  const scriptsFailuresBefore = failures.length;
   if (scripts.prepack !== "npm run build") fail(`prepack != 'npm run build': ${scripts.prepack}`);
   if (scripts.prepublishOnly) fail("prepublishOnly present (must be removed)");
+  const dangerous = ["preinstall", "install", "postinstall", "prepublish", "prepublishOnly", "publish", "postpublish"].filter(
+    (k) => scripts[k],
+  );
+  if (dangerous.length) fail(`publish/install-time lifecycle script(s) in packed manifest: ${dangerous.join(", ")}`);
   const buildGraph = [scripts.build, scripts.prepack, scripts["copy-license"]].filter(Boolean).join(" ");
   if (/assert-published-exports/.test(buildGraph)) fail("build graph invokes smoke script");
   if (!/MagCartaAI\/magcarta-pi-mono/.test(packed.repository?.url || "")) {
     fail(`repository.url is not the MagCarta fork: ${packed.repository?.url}`);
   } else ok("repository names MagCartaAI/magcarta-pi-mono");
-  ok("scripts contract holds (prepack build-only, no smoke, no prepublishOnly)");
+  if (failures.length === scriptsFailuresBefore) {
+    ok("scripts contract holds (prepack build-only, no smoke, no prepublishOnly)");
+  }
 
+  // The install/consumer checks are a hard requirement: without the read token they cannot
+  // run, and a verifier that skips them proves nothing — so fail closed.
   if (!process.env.PACKAGES_READ_TOKEN) {
-    installSkipped = true;
-    console.error("  SKIP install: PACKAGES_READ_TOKEN not set in environment");
+    fail("PACKAGES_READ_TOKEN not set — cannot run the install/consumer checks (they are required)");
   } else {
     const projDir = mkdtempSync(join(tmpdir(), "pack-install-"));
     writeFileSync(
@@ -169,24 +184,37 @@ if (tarball && existsSync(tarball)) {
     cpSync(join(repoRoot, ".npmrc"), join(projDir, ".npmrc"));
     const installEnv = { ...process.env, npm_config_userconfig: join(projDir, ".npmrc") };
 
-    // pi-ai substitution: if the registry already carries @magcartaai/pi-ai, npm resolves it
-    // directly. Otherwise pack the sibling workspace and inject that tarball so the agent's
-    // dependency resolves without a file: specifier in its own manifest.
+    // pi-ai substitution: only a genuine registry miss (E404 — the version is not published)
+    // triggers the local-tarball substitution. An auth or network failure is NOT a miss: it
+    // means the registry state is unknown, so fail closed rather than silently substituting a
+    // local tarball that would mask a broken or hijacked published pi-ai.
     let piAiFromRegistry = false;
-    try {
-      execFileSync("npm", ["view", "@magcartaai/pi-ai@^0.56.3", "version"], {
-        encoding: "utf8",
-        stdio: "pipe",
-        env: installEnv,
-      });
+    const viewProbe = (() => {
+      try {
+        execFileSync("npm", ["view", "@magcartaai/pi-ai@^0.56.3", "version"], {
+          encoding: "utf8",
+          stdio: "pipe",
+          env: installEnv,
+        });
+        return { ok: true, err: "" };
+      } catch (e) {
+        return { ok: false, err: (e.stderr || e.message || "").toString() };
+      }
+    })();
+    if (viewProbe.ok) {
       piAiFromRegistry = true;
-    } catch {
-      piAiFromRegistry = false;
+    }
+    const probeIs404 = !viewProbe.ok && /E404|404|Not [Ff]ound|No match/.test(viewProbe.err);
+    const probeIndeterminate = !viewProbe.ok && !probeIs404;
+    if (probeIndeterminate) {
+      fail(`pi-ai registry probe failed indeterminately (auth/network) — refusing to substitute: ${viewProbe.err.slice(0, 120)}`);
     }
     const installTargets = [];
     if (piAiFromRegistry) {
       ok("@magcartaai/pi-ai resolves from the registry");
-    } else {
+    } else if (probeIs404) {
+      // Genuine not-published: substitute the locally packed pi-ai tarball so the dependency
+      // resolves without a file: specifier in the agent's own manifest.
       try {
         aiTarball = packInto(aiPkgRoot, packDir);
         installTargets.push(aiTarball);
@@ -195,10 +223,13 @@ if (tarball && existsSync(tarball)) {
         fail(`pi-ai substitution pack failed: ${(e.stderr || e.message).toString().slice(0, 160)}`);
       }
     }
+    // probeIndeterminate: no substitution — the failure is already recorded above.
     installTargets.push(tarball);
 
     try {
-      execFileSync("npm", ["install", "--no-audit", "--no-fund", ...installTargets], {
+      // --ignore-scripts: a tarball carrying a postinstall hook must never execute it here
+      // with the read token in env.
+      execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", ...installTargets], {
         cwd: projDir,
         encoding: "utf8",
         stdio: "pipe",
@@ -209,11 +240,14 @@ if (tarball && existsSync(tarball)) {
       fail(`tarball install failed: ${(e.stderr || e.message).toString().slice(0, 200)}`);
     }
 
+    // The smoke subprocess imports the artifact's code, so it runs WITHOUT the credential:
+    // a malicious artifact must not read PACKAGES_READ_TOKEN from a process that imports it.
     const installed = join(projDir, "node_modules", PKG_NAME);
     if (existsSync(installed)) {
       try {
         execFileSync("node", [join(pkgRoot, "scripts/assert-published-exports.mjs"), installed], {
           stdio: "pipe",
+          env: { PATH: process.env.PATH, HOME: process.env.HOME },
         });
         ok("installed artifact passes assert-published-exports (root sha256)");
       } catch (e) {
@@ -233,8 +267,4 @@ if (failures.length) {
   console.error(`verify-packed-package: FAIL (${failures.length} failures)`);
   process.exit(1);
 }
-console.log(
-  installSkipped
-    ? "verify-packed-package: OK — tarball complete, forbidden-free (install/load checks SKIPPED: no PACKAGES_READ_TOKEN)"
-    : "verify-packed-package: OK — tarball complete, forbidden-free, installs and loads",
-);
+console.log("verify-packed-package: OK — tarball complete, forbidden-free, installs and loads");

@@ -3,13 +3,19 @@
 // package loads and exposes its public surface. pi-agent-core declares no exports map, so
 // per Node resolution "main" (./dist/index.js) is the node root entry and carries the root
 // symbol assertion. Reads package.json from argv[2] or cwd so it can resolve a package under
-// test inside an extracted artifact tree. No build, no network. Exit non-zero naming every
-// miss. Never prints environment values.
+// test inside an extracted artifact tree. Verifies the declared types target exists (not a
+// hardcoded path) and imports the runtime root. No build, no network. Exit non-zero naming
+// every miss. Never prints environment values.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const pkgRoot = resolve(process.argv[2] || process.cwd());
+const failures = [];
+function fail(msg) {
+  failures.push(msg);
+  console.error(`  FAIL: ${msg}`);
+}
 
 let manifest;
 try {
@@ -19,49 +25,51 @@ try {
   process.exit(1);
 }
 
-const missing = [];
-function need(cond, label) {
-  if (!cond) missing.push(label);
+// Declaration target: use the manifest's own "types", not a hardcoded path — a manifest that
+// points types at a missing file must fail even when dist/index.d.ts happens to exist.
+const typesTarget = manifest.types || "./dist/index.d.ts";
+if (!existsSync(join(pkgRoot, typesTarget))) {
+  fail(`declaration target missing: ${typesTarget}`);
 }
-need(existsSync(join(pkgRoot, "dist/index.js")), "dist/index.js");
-need(existsSync(join(pkgRoot, "dist/index.d.ts")), "dist/index.d.ts");
-if (missing.length) {
-  console.error("FAIL pi-agent-core exports assertion:");
-  for (const m of missing) console.error(`  - missing ${m}`);
-  process.exit(1);
+const rootRel = manifest.main || "./dist/index.js";
+if (!existsSync(join(pkgRoot, rootRel))) {
+  fail(`main resolves to a missing file in the artifact: ${rootRel}`);
 }
 
-// No exports map: main is the node root entry. Resolve inside the artifact and import by
-// absolute file URL so the artifact — not the caller checkout — is exercised.
-const rootRel = manifest.main || "./dist/index.js";
-const entryAbs = join(pkgRoot, rootRel);
-if (!existsSync(entryAbs)) {
-  console.error(`FAIL: main resolves to a missing file in the artifact: ${rootRel}`);
-  process.exit(1);
-}
-let mod;
-try {
-  mod = await import(pathToFileURL(entryAbs).href);
-} catch (e) {
-  console.error(`FAIL: root entry ${rootRel} does not import cleanly: ${e.message.slice(0, 200)}`);
-  process.exit(1);
-}
-// Root symbol sha256 must be present and callable. Prove callable: hashing empty input must
-// return a value; a non-function would throw "not a function".
-const tag = Object.prototype.toString.call(mod.sha256);
-if (tag !== "[object Function]" && tag !== "[object AsyncFunction]") {
-  console.error("FAIL: root symbol sha256 is not a function");
-  process.exit(1);
-}
-try {
-  mod.sha256("");
-} catch (e) {
-  if (/is not a function/.test(e.message)) {
-    console.error("FAIL: root symbol sha256 is not callable");
-    process.exit(1);
+let mod = null;
+if (existsSync(join(pkgRoot, rootRel))) {
+  try {
+    mod = await import(pathToFileURL(join(pkgRoot, rootRel)).href);
+  } catch (e) {
+    fail(`root entry ${rootRel} does not import cleanly: ${e.message.slice(0, 160)}`);
   }
-  // Any other throw still proves the binding is genuinely a function.
+}
+
+// Root symbol sha256 is async. Prove callable AND correct: await the digest of a known input
+// and require the exact 64-hex SHA-256 of that input. A non-function, a sync throw, or a
+// wrong/truncated digest all fail — none can fall through to OK.
+if (mod) {
+  const tag = Object.prototype.toString.call(mod.sha256);
+  if (tag !== "[object Function]" && tag !== "[object AsyncFunction]") {
+    fail("root symbol sha256 is not a function");
+  } else {
+    try {
+      const digest = await mod.sha256("");
+      // SHA-256 of the empty string is the well-known constant below; matching it proves the
+      // exported binding genuinely computes SHA-256, not merely returns a string.
+      if (digest !== "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+        fail(`sha256("") returned an incorrect digest: ${String(digest).slice(0, 80)}`);
+      }
+    } catch (e) {
+      fail(`sha256 is not callable: ${e.message.slice(0, 120)}`);
+    }
+  }
+}
+
+if (failures.length) {
+  console.error(`FAIL pi-agent-core exports assertion (${failures.length}):`);
+  process.exit(1);
 }
 console.log(
-  `OK: pi-agent-core exports — dist/index.js + dist/index.d.ts present, sha256 is a function (${manifest.name}@${manifest.version})`,
+  `OK: pi-agent-core exports — main + types verified, sha256 correct on known digest (${manifest.name}@${manifest.version})`,
 );
