@@ -219,6 +219,9 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-artifacts
+          # artifact-ids (no name) takes the multi-artifact path and would otherwise extract into
+          # path/<artifact-name>/; merge-multiple flattens into path/ so the digests line up.
+          merge-multiple: true
 
       - name: Verify sealed digests before validation
         working-directory: .
@@ -250,6 +253,18 @@ jobs:
             --expect-name "$EXPECTED_NAME" \
             --expect-version "$EXPECTED_VERSION" \
             dist bedrock-provider.js bedrock-provider.d.ts README.md LICENSE
+
+      - name: Stage pi-ai for the agent's workspace link
+        # npm ci created the workspace symlink node_modules/@magcartaai/pi-ai -> ../../packages/ai,
+        # but this fresh runner never built pi-ai, so packages/ai/dist does not exist and the agent's
+        # import of pi-ai would fail with ERR_MODULE_NOT_FOUND. Populate packages/ai from the sealed,
+        # digest-verified pi-ai tarball so the workspace link resolves against the exact artifact
+        # being released. The tarball unpacks under package/ — strip that leading component.
+        working-directory: .
+        run: |
+          mkdir -p packages/ai
+          tar -xzf "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" --strip-components=1 -C packages/ai
+          test -f packages/ai/dist/index.js || { echo "pi-ai dist missing after staging" >&2; exit 1; }
 
       - name: Validate pi-agent-core tarball
         working-directory: .
@@ -289,6 +304,9 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-artifacts
+          # artifact-ids (no name) takes the multi-artifact path and would otherwise extract into
+          # path/<artifact-name>/; merge-multiple flattens into path/ so the digests line up.
+          merge-multiple: true
 
       - name: Verify artifact digests
         # The publish job executes no package code; the only input is the digest-verified
