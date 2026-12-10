@@ -204,20 +204,24 @@ if (tarball && existsSync(tarball)) {
     let piAiFromRegistry = false;
     const viewProbe = (() => {
       try {
-        execFileSync("npm", ["view", "@magcartaai/pi-ai@^0.56.3", "version"], {
+        const stdout = execFileSync("npm", ["view", "@magcartaai/pi-ai@^0.56.3", "version"], {
           encoding: "utf8",
           stdio: "pipe",
           env: installEnv,
         });
-        return { ok: true, err: "" };
+        // npm view exits 0 with EMPTY stdout when the package exists in the registry but has
+        // no version matching the range — that is not a resolvable dependency, so treat empty
+        // stdout as not-yet-published (the substitution must run), not as a registry hit.
+        return { ok: true, err: "", empty: !stdout.trim() };
       } catch (e) {
-        return { ok: false, err: (e.stderr || e.message || "").toString() };
+        return { ok: false, err: (e.stderr || e.message || "").toString(), empty: false };
       }
     })();
-    if (viewProbe.ok) {
+    if (viewProbe.ok && !viewProbe.empty) {
       piAiFromRegistry = true;
     }
     const probeIs404 = !viewProbe.ok && /E404|404|Not [Ff]ound|No match/.test(viewProbe.err);
+    const probeEmpty = viewProbe.ok && viewProbe.empty;
     const probeIndeterminate = !viewProbe.ok && !probeIs404;
     if (probeIndeterminate) {
       fail(`pi-ai registry probe failed indeterminately (auth/network) — refusing to substitute: ${viewProbe.err.slice(0, 120)}`);
@@ -225,9 +229,9 @@ if (tarball && existsSync(tarball)) {
     const installTargets = [];
     if (piAiFromRegistry) {
       ok("@magcartaai/pi-ai resolves from the registry");
-    } else if (probeIs404) {
-      // Genuine not-published: substitute the locally packed pi-ai tarball so the dependency
-      // resolves without a file: specifier in the agent's own manifest.
+    } else if (probeIs404 || probeEmpty) {
+      // Genuine not-published (E404) or no matching version (empty stdout): substitute the
+      // locally packed pi-ai tarball so the dependency resolves without a file: specifier.
       try {
         aiTarball = packInto(aiPkgRoot, packDir);
         installTargets.push(aiTarball);

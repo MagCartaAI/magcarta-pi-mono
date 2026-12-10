@@ -69,8 +69,19 @@ async function importEntry(rel, label) {
 }
 
 const targets = collectTargets();
+// The root entry must exist and be importable; an exports map that omits "." or whose entries
+// lack a runtime target must fail, never silently skip the root-symbol assertion.
+const rootTarget = targets.find((t) => t.key === ".");
+if (!rootTarget) {
+  fail('exports map has no root "." entry — consumers cannot import the package by name');
+} else if (!rootTarget.importTarget) {
+  fail('exports["."] has no import/default runtime target');
+}
 let rootModule = null;
 for (const t of targets) {
+  if (!t.importTarget) {
+    fail(`exports entry ${t.key} has no import/default runtime target`);
+  }
   // declaration target: exists, not imported.
   if (t.typesTarget) {
     if (!existsSync(join(pkgRoot, t.typesTarget))) {

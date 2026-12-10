@@ -25,14 +25,20 @@ try {
   process.exit(1);
 }
 
-// Declaration target: use the manifest's own "types", not a hardcoded path — a manifest that
-// points types at a missing file must fail even when dist/index.d.ts happens to exist.
+// Declaration and runtime targets come from the manifest itself. A manifest missing main or
+// types is a defect — fail rather than fall back to a hardcoded path that would mask it.
+if (!manifest.main) {
+  fail("package.json has no main entry");
+}
+if (!manifest.types) {
+  fail("package.json has no types entry");
+}
 const typesTarget = manifest.types || "./dist/index.d.ts";
-if (!existsSync(join(pkgRoot, typesTarget))) {
+if (manifest.types && !existsSync(join(pkgRoot, typesTarget))) {
   fail(`declaration target missing: ${typesTarget}`);
 }
 const rootRel = manifest.main || "./dist/index.js";
-if (!existsSync(join(pkgRoot, rootRel))) {
+if (manifest.main && !existsSync(join(pkgRoot, rootRel))) {
   fail(`main resolves to a missing file in the artifact: ${rootRel}`);
 }
 

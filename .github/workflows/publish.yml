@@ -41,10 +41,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout caller at tagged ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Checkout shared helpers (magcarta-contracts @v1)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Checkout shared helpers (magcarta-contracts)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: MagCartaAI/magcarta-contracts
           # Pin the reviewed commit the v1 tag resolves to, not the mutable tag: the helpers
@@ -52,9 +52,14 @@ jobs:
           # that later token-bearing steps run.
           ref: 0b7d0f83538193322da90134869878c5f513a2d7
           path: .publish-helpers
+          # magcarta-contracts is a private repo; the default github.token is scoped only to
+          # this repo, so the cross-repo read needs the packages PAT. persist-credentials:
+          # false keeps that token out of the checked-out git config.
+          token: ${{ secrets.PACKAGES_TOKEN }}
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
         with:
           node-version: "22"
           registry-url: https://npm.pkg.github.com
@@ -87,8 +92,8 @@ jobs:
         working-directory: .
         run: npm ci --ignore-scripts
         env:
-          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
-          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
 
       - name: Build pi-ai
         working-directory: packages/ai
@@ -149,8 +154,8 @@ jobs:
         working-directory: packages/ai
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
-          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
           BASH_ENV: ""
           ENV: ""
@@ -170,8 +175,8 @@ jobs:
         working-directory: packages/agent
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.packages-token }}
-          PACKAGES_READ_TOKEN: ${{ secrets.packages-token }}
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           CLEAN_PATH: ${{ steps.gate.outputs.cleanpath }}
           BASH_ENV: ""
           ENV: ""
