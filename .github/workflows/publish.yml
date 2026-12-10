@@ -130,6 +130,38 @@ jobs:
           echo "agent-sha256=$(shasum -a 256 "$(cat "$RUNNER_TEMP/tarball-agent")" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
         id: pack-agent
 
+      # Seal and upload the packed tarballs NOW, before any validation step executes package or
+      # dependency code. Validation (check-tarball) imports the artifact and inherits GITHUB_ENV
+      # / GITHUB_PATH write access in this job, so anything staged or hashed only AFTER it runs
+      # is inside the attack surface of the very code being tested. By uploading the exact packed
+      # bytes — plus their SHA-256 — before validation, the publish job consumes an artifact that
+      # package code never had a chance to touch. Validation below is then a pure gate: if it
+      # fails the workflow fails and nothing publishes, but it cannot alter what was sealed here.
+      - name: Seal and upload packed tarballs
+        working-directory: .
+        env:
+          AI_PINNED: ${{ steps.pack-ai.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ steps.pack-agent.outputs.agent-sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          cp "$(cat "$RUNNER_TEMP/tarball-ai")" "$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
+          cp "$(cat "$RUNNER_TEMP/tarball-agent")" "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
+          # The sealed digest must equal the pack-time pin — paranoid, but the copy must be exact.
+          {
+            echo "pi-ai.tgz  $AI_PINNED"
+            echo "pi-agent-core.tgz  $AGENT_PINNED"
+          } > "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+          (cd "$RUNNER_TEMP/release-artifacts" && shasum -a 256 -c SHA256SUMS)
+          cat "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+
+      - name: Upload sealed release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release-artifacts
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Validate pi-ai tarball
         # working-directory must be the repo root: check-tarball symlinks cwd/node_modules
         # into the extraction tree so the artifact's runtime deps resolve, and in this
@@ -158,49 +190,6 @@ jobs:
             --expect-name "$EXPECTED_NAME" \
             --expect-version "$EXPECTED_VERSION" \
             dist README.md LICENSE
-
-      # Validation executed package code, so the tarball bytes on disk are no longer trustworthy
-      # by themselves. Before staging, re-hash each tarball and require it to equal the digest
-      # pinned at pack time (held in runner outputs, out of reach of package code). A mismatch
-      # means validation-time code rewrote the artifact — fail the build rather than ship it.
-      - name: Verify tarballs unchanged after validation
-        working-directory: .
-        env:
-          AI_PINNED: ${{ steps.pack-ai.outputs.ai-sha256 }}
-          AGENT_PINNED: ${{ steps.pack-agent.outputs.agent-sha256 }}
-        run: |
-          AI_NOW="$(shasum -a 256 "$(cat "$RUNNER_TEMP/tarball-ai")" | awk '{print $1}')"
-          AGENT_NOW="$(shasum -a 256 "$(cat "$RUNNER_TEMP/tarball-agent")" | awk '{print $1}')"
-          if [ "$AI_NOW" != "$AI_PINNED" ]; then
-            echo "pi-ai tarball changed during validation (pinned $AI_PINNED, now $AI_NOW) — aborting" >&2; exit 1
-          fi
-          if [ "$AGENT_NOW" != "$AGENT_PINNED" ]; then
-            echo "pi-agent-core tarball changed during validation (pinned $AGENT_PINNED, now $AGENT_NOW) — aborting" >&2; exit 1
-          fi
-          echo "both tarballs byte-identical to their pack-time digests"
-
-      - name: Digest and stage validated tarballs
-        working-directory: .
-        run: |
-          mkdir -p "$RUNNER_TEMP/release-artifacts"
-          AI_TGZ="$(cat "$RUNNER_TEMP/tarball-ai")"
-          AGENT_TGZ="$(cat "$RUNNER_TEMP/tarball-agent")"
-          cp "$AI_TGZ" "$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
-          cp "$AGENT_TGZ" "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
-          {
-            echo "pi-ai.tgz  $(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
-            echo "pi-agent-core.tgz  $(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
-          } > "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
-          cat "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
-
-      - name: Upload validated release artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-tarballs
-          path: ${{ runner.temp }}/release-artifacts
-          # No persistence beyond the run; these are publish inputs, not a long-lived store.
-          retention-days: 1
-          if-no-files-found: error
 
   publish:
     name: Publish fork packages (fresh runner)
@@ -259,9 +248,16 @@ jobs:
           # silently treated as our validated artifact. npm integrity is sha512-<base64>;
           # derive it directly with openssl (deterministic, no dependency on ssri resolution).
           LOCAL_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
-          REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-ai@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null || true)"
           if npm view "@magcartaai/pi-ai@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
-            if [ -n "$REMOTE_INTEGRITY" ] && [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
+            # The version exists. Now the integrity lookup MUST succeed and MUST match — a
+            # failed/empty lookup (auth blip, network) must not silently skip the comparison,
+            # so no || true here: require a nonempty value that equals our validated digest.
+            REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-ai@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null)"
+            if [ -z "$REMOTE_INTEGRITY" ]; then
+              echo "pi-ai@$VER is published but its registry integrity could not be read — refusing to skip without a digest comparison" >&2
+              exit 1
+            fi
+            if [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
               echo "pi-ai@$VER already published but its registry digest differs from the validated tarball — refusing to treat unvalidated bytes as this release" >&2
               exit 1
             fi
@@ -289,9 +285,15 @@ jobs:
           # Same digest discipline as pi-ai: skip only when the already-published version's
           # registry integrity matches the validated tarball byte for byte.
           LOCAL_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
-          REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-agent-core@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null || true)"
           if npm view "@magcartaai/pi-agent-core@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
-            if [ -n "$REMOTE_INTEGRITY" ] && [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
+            # Require a successful nonempty integrity read and an exact match — no || true, so a
+            # failed lookup cannot silently skip the digest comparison.
+            REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-agent-core@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null)"
+            if [ -z "$REMOTE_INTEGRITY" ]; then
+              echo "pi-agent-core@$VER is published but its registry integrity could not be read — refusing to skip without a digest comparison" >&2
+              exit 1
+            fi
+            if [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
               echo "pi-agent-core@$VER already published but its registry digest differs from the validated tarball — refusing to treat unvalidated bytes as this release" >&2
               exit 1
             fi
