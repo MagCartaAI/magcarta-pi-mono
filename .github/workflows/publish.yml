@@ -213,16 +213,27 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Download sealed release artifacts
+        # Select by the immutable artifact id captured in the build job, not by name — a retained
+        # same-name artifact must never substitute different bytes for the ones build sealed.
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
-          name: release-tarballs
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-artifacts
 
       - name: Verify sealed digests before validation
         working-directory: .
+        env:
+          AI_PINNED: ${{ needs.build.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ needs.build.outputs.agent-sha256 }}
         run: |
-          cd "$RUNNER_TEMP/release-artifacts"
-          shasum -a 256 -c SHA256SUMS
+          # Compare against the build job's digest OUTPUTS, not the artifact's own bundled
+          # SHA256SUMS — trusting checksums that travel inside the artifact would be circular.
+          AI_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
+          AGENT_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
+          if [ "$AI_NOW" != "$AI_PINNED" ] || [ "$AGENT_NOW" != "$AGENT_PINNED" ]; then
+            echo "sealed artifact digests do not match the build job outputs — aborting" >&2; exit 1
+          fi
+          echo "digests match build-job outputs"
           # Re-point the helper at the downloaded tarballs for the validation steps.
           echo "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" > "$RUNNER_TEMP/tarball-ai"
           echo "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" > "$RUNNER_TEMP/tarball-agent"
@@ -273,19 +284,29 @@ jobs:
           scope: "@magcartaai"
 
       - name: Download validated release artifacts
+        # Select by the immutable artifact id captured in the build job, not by name.
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
-          name: release-tarballs
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-artifacts
 
       - name: Verify artifact digests
         # The publish job executes no package code; the only input is the digest-verified
-        # tarball. If the bytes differ from what the secretless build job validated, abort —
-        # the artifact transfer is the trust boundary.
+        # tarball. Compare against the build job's digest OUTPUTS — not the artifact's own
+        # bundled SHA256SUMS, which would be circular. Any mismatch means the bytes differ from
+        # what the secretless build job sealed, so abort: the artifact transfer is the trust
+        # boundary.
         working-directory: .
+        env:
+          AI_PINNED: ${{ needs.build.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ needs.build.outputs.agent-sha256 }}
         run: |
-          cd "$RUNNER_TEMP/release-artifacts"
-          shasum -a 256 -c SHA256SUMS
+          AI_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
+          AGENT_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
+          if [ "$AI_NOW" != "$AI_PINNED" ] || [ "$AGENT_NOW" != "$AGENT_PINNED" ]; then
+            echo "artifact digests do not match the build job outputs — refusing to publish" >&2; exit 1
+          fi
+          echo "artifact digests match build-job outputs"
 
       - name: Publish pi-ai
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
