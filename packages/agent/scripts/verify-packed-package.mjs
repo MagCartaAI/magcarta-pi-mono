@@ -10,7 +10,9 @@
 // packages/ai tarball and injects it into the empty project first, printing the
 // substitution. Once pi-ai is published the registry satisfies the range directly.
 // Reads PACKAGES_READ_TOKEN from the environment; never prints it. Exit non-zero naming
-// each failure. Usage: node scripts/verify-packed-package.mjs [--update]
+// each failure. Usage: node scripts/verify-packed-package.mjs [--update] [--allow-local-pi-ai]
+// --allow-local-pi-ai: pre-publish only. Opts in to substituting a locally packed pi-ai when the
+// registry probe misses — required because an E404 can mean unpublished OR token-access-denied.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -247,18 +249,27 @@ if (tarball && existsSync(tarball)) {
       fail(`pi-ai registry probe failed indeterminately (auth/network) — refusing to substitute: ${viewProbe.err.slice(0, 120)}`);
     }
     const installTargets = [];
+    // GitHub Packages returns E404 both for "version not published" AND for "token lacks
+    // package access" — the probe cannot tell them apart. Substituting the local tarball on a
+    // bare E404 could therefore mask an authorization failure and pass without ever testing the
+    // real registry dependency. Substitution is legitimate only as a deliberate pre-publish
+    // choice (pi-ai not yet released), so require the explicit --allow-local-pi-ai opt-in.
+    const allowLocalSubstitution = process.argv.includes("--allow-local-pi-ai");
     if (piAiFromRegistry) {
       ok("@magcartaai/pi-ai resolves from the registry");
-    } else if (probeIs404 || probeEmpty) {
-      // Genuine not-published (E404) or no matching version (empty stdout): substitute the
-      // locally packed pi-ai tarball so the dependency resolves without a file: specifier.
+    } else if ((probeIs404 || probeEmpty) && allowLocalSubstitution) {
       try {
         aiTarball = packInto(aiPkgRoot, packDir);
         installTargets.push(aiTarball);
-        console.log("  substitution: injecting locally packed pi-ai tarball (pi-ai not yet in registry)");
+        console.log("  substitution: injecting locally packed pi-ai tarball (--allow-local-pi-ai, pi-ai not in registry)");
       } catch (e) {
         fail(`pi-ai substitution pack failed: ${(e.stderr || e.message).toString().slice(0, 160)}`);
       }
+    } else if ((probeIs404 || probeEmpty) && !allowLocalSubstitution) {
+      fail(
+        "pi-ai does not resolve from the registry (E404/empty — could be unpublished OR a token-access failure). " +
+          "Refusing to silently substitute. Re-run with --allow-local-pi-ai only if pi-ai is genuinely not yet published.",
+      );
     }
     // probeIndeterminate: no substitution — the failure is already recorded above.
     installTargets.push(tarball);
