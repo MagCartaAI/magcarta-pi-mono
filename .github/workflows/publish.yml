@@ -162,13 +162,23 @@ jobs:
           LD_PRELOAD: ""
           LD_AUDIT: ""
           LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
+          NODE_PATH: ""
         run: |
           # Restore pre-build PATH so a GITHUB_PATH entry written during build cannot shadow
           # npm/node with an attacker shim in this step, where the write token is present.
           if [ -n "$CLEAN_PATH" ]; then
             export PATH="$CLEAN_PATH"
           fi
-          npm publish "$(cat "$RUNNER_TEMP/tarball-ai")" --access restricted --ignore-scripts
+          # Skip if this exact version is already in the registry — a rerun after a partial
+          # release (pi-ai published, agent failed) must not fail on the duplicate publish.
+          TGZ="$(cat "$RUNNER_TEMP/tarball-ai")"
+          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          if npm view "@magcartaai/pi-ai@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
+            echo "pi-ai@$VER already published — skipping (idempotent retry)"
+          else
+            npm publish "$TGZ" --access restricted --ignore-scripts
+          fi
 
       - name: Publish pi-agent-core
         # pi-ai must already be in the registry: the agent's dependency resolves there.
@@ -183,8 +193,16 @@ jobs:
           LD_PRELOAD: ""
           LD_AUDIT: ""
           LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
+          NODE_PATH: ""
         run: |
           if [ -n "$CLEAN_PATH" ]; then
             export PATH="$CLEAN_PATH"
           fi
-          npm publish "$(cat "$RUNNER_TEMP/tarball-agent")" --access restricted --ignore-scripts
+          TGZ="$(cat "$RUNNER_TEMP/tarball-agent")"
+          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          if npm view "@magcartaai/pi-agent-core@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
+            echo "pi-agent-core@$VER already published — skipping (idempotent retry)"
+          else
+            npm publish "$TGZ" --access restricted --ignore-scripts
+          fi

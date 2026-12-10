@@ -145,6 +145,7 @@ if (tarball && existsSync(tarball)) {
     } else ok("packed LICENSE equals workspace-root LICENSE");
   }
 
+  let piAiRange = "^0.56.3"; // refined to the lockstep range once the packed manifest is read
   const packed = JSON.parse(readFileSync(join(exRoot, "package.json"), "utf8"));
   // The pi-ai dependency must be the caret range, never a file:/workspace: specifier.
   if (JSON.stringify(packed.files) !== JSON.stringify(["dist", "README.md"])) {
@@ -161,9 +162,15 @@ if (tarball && existsSync(tarball)) {
   if (packed.repository?.directory !== "packages/agent") {
     fail(`repository.directory is '${packed.repository?.directory}', expected 'packages/agent'`);
   }
+  // Lockstep: pi-ai must be depended on at the caret range of the agent's own version. Deriving
+  // the expectation from the packed manifest keeps this verifier correct across version bumps
+  // instead of pinning one hardcoded release. piAiRange feeds the registry probe below.
   const piAiDep = packed.dependencies?.["@magcartaai/pi-ai"];
-  if (piAiDep !== "^0.56.3") fail(`dependencies['@magcartaai/pi-ai'] is '${piAiDep}', expected '^0.56.3'`);
-  else ok("dependencies['@magcartaai/pi-ai'] is ^0.56.3");
+  const expectedPiAiRange = `^${packed.version}`;
+  if (piAiDep !== expectedPiAiRange) {
+    fail(`dependencies['@magcartaai/pi-ai'] is '${piAiDep}', expected '${expectedPiAiRange}' (lockstep)`);
+  } else ok(`dependencies['@magcartaai/pi-ai'] is ${expectedPiAiRange} (lockstep)`);
+  piAiRange = expectedPiAiRange;
   for (const sec of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
     for (const [k, v] of Object.entries(packed[sec] || {})) {
       if (/^(file|workspace):/.test(v)) fail(`${sec}.${k} uses ${v.split(":")[0]}: specifier`);
@@ -217,7 +224,7 @@ if (tarball && existsSync(tarball)) {
     let piAiFromRegistry = false;
     const viewProbe = (() => {
       try {
-        const stdout = execFileSync("npm", ["view", "@magcartaai/pi-ai@^0.56.3", "version"], {
+        const stdout = execFileSync("npm", ["view", `@magcartaai/pi-ai@${piAiRange}`, "version"], {
           encoding: "utf8",
           stdio: "pipe",
           env: installEnv,
