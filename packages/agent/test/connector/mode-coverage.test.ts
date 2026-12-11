@@ -1,9 +1,4 @@
-import {
-	type AssistantMessage,
-	createAssistantMessageEventStream,
-	type Message,
-	type Model,
-} from "@magcartaai/pi-ai";
+import { type AssistantMessage, createAssistantMessageEventStream, type Message, type Model } from "@magcartaai/pi-ai";
 import { expect, it, vi } from "vitest";
 import { agentLoop } from "../../src/agent-loop.js";
 import type { ConnectorContext, ConnectorEnvelope, ConnectorMode } from "../../src/connector/types.js";

@@ -31,11 +31,12 @@
 	"scripts": {
 		"clean": "shx rm -rf dist",
 		"generate-models": "npx tsx scripts/generate-models.ts",
-		"build": "npm run generate-models && tsgo -p tsconfig.build.json",
+		"copy-license": "node -e \"require('node:fs').copyFileSync('../../LICENSE','LICENSE')\"",
+		"build": "npm run copy-license && tsgo -p tsconfig.build.json",
+		"prepack": "npm run build",
 		"dev": "tsgo -p tsconfig.build.json --watch --preserveWatchOutput",
 		"dev:tsc": "tsgo -p tsconfig.build.json --watch --preserveWatchOutput",
-		"test": "vitest --run",
-		"prepublishOnly": "npm run clean && npm run build"
+		"test": "vitest --run"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^0.73.0",
@@ -66,8 +67,12 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/badlogic/pi-mono.git",
+		"url": "git+https://github.com/MagCartaAI/magcarta-pi-mono.git",
 		"directory": "packages/ai"
+	},
+	"publishConfig": {
+		"access": "restricted",
+		"registry": "https://npm.pkg.github.com/"
 	},
 	"engines": {
 		"node": ">=20.0.0"

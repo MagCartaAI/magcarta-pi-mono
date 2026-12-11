@@ -39,5 +39,6 @@ todo.md
 .entire
 .factory
 .opencode
-# E2E test artifacts (per-run output)
-packages/agent/tests/e2e/artifacts/
+# E2E test artifacts (per-run output). The deterministic packed-tarball snapshots ARE
+# committed (they are the acceptance artifact); only per-run local output is ignored.
+packages/*/tests/e2e/artifacts/local/

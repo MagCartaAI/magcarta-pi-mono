@@ -344,7 +344,11 @@ function validateExecutionResult(envelope: ConnectorEnvelope, value: unknown): a
 		throw new Error(`${envelope.action_id}: result attempt_id does not match the dispatched envelope`);
 	}
 	if (isObject(resultObj.handle)) {
-		const handle = resultObj.handle as { tenant_id?: unknown; source_action_id?: unknown; source_attempt_id?: unknown };
+		const handle = resultObj.handle as {
+			tenant_id?: unknown;
+			source_action_id?: unknown;
+			source_attempt_id?: unknown;
+		};
 		if (
 			handle.tenant_id !== envelope.tenant_id ||
 			handle.source_action_id !== envelope.action_id ||

@@ -1,0 +1,419 @@
+# Publishes the two magcarta-pi-mono fork leaf packages — @magcartaai/pi-ai and
+# @magcartaai/pi-agent-core — to GitHub Packages. pi-mono is an npm workspaces monorepo:
+# deps hoist to one root lockfile, node_modules live at the root, and the agent build
+# compiles against the pi-ai workspace link. The one-package-per-repo reusable workflow in
+# magcarta-contracts is contractually NOT for monorepos, so this is the fork's own publish
+# path. It reuses the shared security helpers (release-gate.mjs, check-tarball.mjs) checked
+# out from MagCartaAI/magcarta-contracts@v1, but drives the monorepo install/build itself.
+#
+# Trigger: push of tag v<shared-version> (both packages share one version, so one tag names
+# both), or manual workflow_dispatch on such a tag. Release authorization is GitHub
+# environment protection on the publish job; the release gate verifies tag == version ==
+# checkout commit. pi-ai publishes before pi-agent-core because the agent depends on it.
+#
+# Credential model (mirrors the reusable workflow): install is authenticated by the write
+# token from the packages-token secret (write:packages includes read). npm ci runs
+# --ignore-scripts so no dependency lifecycle hook executes while publish authority is
+# present. NODE_AUTH_TOKEN is exported ONLY on each publish step's environment.
+
+name: publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_COLOR: 0
+
+jobs:
+  build:
+    name: Build and validate fork packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # No protected environment and no write token here: this job executes package and
+    # dependency code during build/validate, so it must be secretless. It produces
+    # digest-recorded validated tarballs; the separate publish job re-verifies the digest on a
+    # fresh runner before any credential is present.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout caller at tagged ref
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Checkout shared helpers (magcarta-contracts)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: MagCartaAI/magcarta-contracts
+          # Pin the reviewed commit the v1 tag resolves to, not the mutable tag: the helpers
+          # are executable release scripts, so a moved tag must never silently swap the code
+          # that later token-bearing steps run.
+          ref: 0b7d0f83538193322da90134869878c5f513a2d7
+          path: .publish-helpers
+          # magcarta-contracts is a private repo; the default github.token is scoped only to
+          # this repo, so the cross-repo read needs the packages PAT. persist-credentials:
+          # false keeps that token out of the checked-out git config.
+          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: "22.11.0"
+          registry-url: https://npm.pkg.github.com
+          scope: "@magcartaai"
+
+      - name: Release authorization gate
+        id: gate
+        working-directory: packages/ai
+        env:
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF: ${{ github.ref }}
+          CHECKOUT_COMMIT: ${{ github.sha }}
+        run: |
+          # Both fork packages share one version; reading packages/ai authorizes the tag.
+          # The agent's own identity is enforced separately by check-tarball identity flags.
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/release-gate.mjs" \
+            --ref-type "$RELEASE_REF_TYPE" \
+            --ref "$RELEASE_REF" \
+            --pkg-dir . \
+            --checkout-commit "$CHECKOUT_COMMIT"
+          # Capture clean PATH AFTER the gate script (GITHUB_OUTPUT is last-write-wins, so this
+          # shell write is authoritative even against a crafted manifest). Outputs are
+          # runner-held, not workspace-writable, so build/test cannot tamper with them later.
+          echo "cleanpath=$PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Install workspace (no lifecycle scripts)
+        # Monorepo: install once at the root so the workspace links (pi-ai <- agent) resolve
+        # and the single root lockfile governs. --ignore-scripts keeps publish authority away
+        # from dependency lifecycle hooks. No registry token is needed: every @magcartaai/pi-*
+        # dependency is a workspace link resolved locally, and third-party deps come from
+        # public npm, so this build job stays free of the write token entirely.
+        working-directory: .
+        run: npm ci --ignore-scripts
+
+      - name: Build pi-ai
+        working-directory: packages/ai
+        run: npm run build
+
+      - name: Build pi-agent-core
+        # The agent build compiles against the pi-ai workspace link, whose types target is
+        # dist/index.d.ts built in the previous step.
+        working-directory: packages/agent
+        run: npm run build
+
+      - name: Pack pi-ai (no rebuild)
+        working-directory: packages/ai
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack-ai"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack-ai"
+          find "$RUNNER_TEMP/pack-ai" -name '*.tgz' -maxdepth 1 | head -1 > "$RUNNER_TEMP/tarball-ai"
+          echo "packed: $(cat "$RUNNER_TEMP/tarball-ai")"
+          # Pin the digest NOW — before any validation step imports this artifact's code.
+          # Validation executes package+dependency code that inherits RUNNER_TEMP, so a digest
+          # captured only afterward could be computed over bytes a malicious dep rewrote. These
+          # go to GITHUB_OUTPUT (runner-held, not workspace-writable) so later steps compare
+          # against a value package code cannot tamper with.
+          echo "ai-sha256=$(shasum -a 256 "$(cat "$RUNNER_TEMP/tarball-ai")" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+        id: pack-ai
+
+      - name: Pack pi-agent-core (no rebuild)
+        working-directory: packages/agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack-agent"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack-agent"
+          find "$RUNNER_TEMP/pack-agent" -name '*.tgz' -maxdepth 1 | head -1 > "$RUNNER_TEMP/tarball-agent"
+          echo "packed: $(cat "$RUNNER_TEMP/tarball-agent")"
+          echo "agent-sha256=$(shasum -a 256 "$(cat "$RUNNER_TEMP/tarball-agent")" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+        id: pack-agent
+
+      # Seal and upload the packed tarballs NOW, before any validation step executes package or
+      # dependency code. Validation (check-tarball) imports the artifact and inherits GITHUB_ENV
+      # / GITHUB_PATH write access in this job, so anything staged or hashed only AFTER it runs
+      # is inside the attack surface of the very code being tested. By uploading the exact packed
+      # bytes — plus their SHA-256 — before validation, the publish job consumes an artifact that
+      # package code never had a chance to touch. Validation below is then a pure gate: if it
+      # fails the workflow fails and nothing publishes, but it cannot alter what was sealed here.
+      - name: Seal and upload packed tarballs
+        working-directory: .
+        env:
+          AI_PINNED: ${{ steps.pack-ai.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ steps.pack-agent.outputs.agent-sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          cp "$(cat "$RUNNER_TEMP/tarball-ai")" "$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
+          cp "$(cat "$RUNNER_TEMP/tarball-agent")" "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
+          # The sealed digest must equal the pack-time pin — paranoid, but the copy must be exact.
+          # shasum -c expects the canonical format "<hash>  <filename>" (hash first, two spaces);
+          # the reverse order is rejected as "no properly formatted SHA checksum lines".
+          {
+            echo "$AI_PINNED  pi-ai.tgz"
+            echo "$AGENT_PINNED  pi-agent-core.tgz"
+          } > "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+          (cd "$RUNNER_TEMP/release-artifacts" && shasum -a 256 -c SHA256SUMS)
+          cat "$RUNNER_TEMP/release-artifacts/SHA256SUMS"
+
+      - name: Upload sealed release artifacts
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release-artifacts
+          retention-days: 1
+          if-no-files-found: error
+    # Capture the version, digests, and immutable artifact id as job outputs. The build job ENDS
+    # here — critically, it runs no validation — so the artifact-store write token for this job
+    # is never present in any step that executes package or dependency code.
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      ai-sha256: ${{ steps.pack-ai.outputs.ai-sha256 }}
+      agent-sha256: ${{ steps.pack-agent.outputs.agent-sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+
+  # Validation runs in its OWN job, downloading the sealed artifact and smoke-importing it.
+  # It is a pure gate: it publishes nothing and holds no write token. Because it is a separate
+  # job from build, the artifact it tests is already immutable in the store — the smoke-imported
+  # code cannot reach back and overwrite what build uploaded, and publish (below) depends on
+  # both jobs so a failed validation blocks release while a tampered one cannot substitute.
+  validate:
+    name: Validate sealed tarballs (gate only)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout caller at tagged ref
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Checkout shared helpers (magcarta-contracts)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: MagCartaAI/magcarta-contracts
+          ref: 0b7d0f83538193322da90134869878c5f513a2d7
+          path: .publish-helpers
+          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: "22.11.0"
+          registry-url: https://npm.pkg.github.com
+          scope: "@magcartaai"
+
+      - name: Install workspace (no lifecycle scripts)
+        # check-tarball symlinks cwd/node_modules into the extraction tree so the artifact's
+        # runtime deps resolve; in this monorepo those hoist to the root. No registry token
+        # needed — all pi-* deps are workspace links.
+        working-directory: .
+        run: npm ci --ignore-scripts
+
+      - name: Download sealed release artifacts
+        # Select by the immutable artifact id captured in the build job, not by name — a retained
+        # same-name artifact must never substitute different bytes for the ones build sealed.
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-artifacts
+          # artifact-ids (no name) takes the multi-artifact path and would otherwise extract into
+          # path/<artifact-name>/; merge-multiple flattens into path/ so the digests line up.
+          merge-multiple: true
+
+      - name: Verify sealed digests before validation
+        working-directory: .
+        env:
+          AI_PINNED: ${{ needs.build.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ needs.build.outputs.agent-sha256 }}
+        run: |
+          # Compare against the build job's digest OUTPUTS, not the artifact's own bundled
+          # SHA256SUMS — trusting checksums that travel inside the artifact would be circular.
+          AI_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
+          AGENT_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
+          if [ "$AI_NOW" != "$AI_PINNED" ] || [ "$AGENT_NOW" != "$AGENT_PINNED" ]; then
+            echo "sealed artifact digests do not match the build job outputs — aborting" >&2; exit 1
+          fi
+          echo "digests match build-job outputs"
+          # Re-point the helper at the downloaded tarballs for the validation steps.
+          echo "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" > "$RUNNER_TEMP/tarball-ai"
+          echo "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" > "$RUNNER_TEMP/tarball-agent"
+
+      - name: Validate pi-ai tarball
+        working-directory: .
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_NAME: "@magcartaai/pi-ai"
+        run: |
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
+            "$(cat "$RUNNER_TEMP/tarball-ai")" \
+            --assert-script packages/ai/scripts/assert-published-exports.mjs \
+            --expect-name "$EXPECTED_NAME" \
+            --expect-version "$EXPECTED_VERSION" \
+            dist bedrock-provider.js bedrock-provider.d.ts README.md LICENSE
+
+      - name: Stage pi-ai for the agent's workspace link
+        # npm ci created the workspace symlink node_modules/@magcartaai/pi-ai -> ../../packages/ai,
+        # but this fresh runner never built pi-ai, so packages/ai/dist does not exist and the agent's
+        # import of pi-ai would fail with ERR_MODULE_NOT_FOUND. Populate packages/ai from the sealed,
+        # digest-verified pi-ai tarball so the workspace link resolves against the exact artifact
+        # being released. The tarball unpacks under package/ — strip that leading component.
+        working-directory: .
+        run: |
+          mkdir -p packages/ai
+          tar -xzf "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" --strip-components=1 -C packages/ai
+          test -f packages/ai/dist/index.js || { echo "pi-ai dist missing after staging" >&2; exit 1; }
+
+      - name: Validate pi-agent-core tarball
+        working-directory: .
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_NAME: "@magcartaai/pi-agent-core"
+        run: |
+          node "$GITHUB_WORKSPACE/.publish-helpers/scripts/check-tarball.mjs" \
+            "$(cat "$RUNNER_TEMP/tarball-agent")" \
+            --assert-script packages/agent/scripts/assert-published-exports.mjs \
+            --expect-name "$EXPECTED_NAME" \
+            --expect-version "$EXPECTED_VERSION" \
+            dist README.md LICENSE
+
+  publish:
+    name: Publish fork packages (fresh runner)
+    needs: [build, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The protected environment gates THIS job — the one that holds the write token — so the
+    # approval controls exactly the credential-bearing step, and it runs on a runner that has
+    # never executed package or dependency code.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: "22.11.0"
+          registry-url: https://npm.pkg.github.com
+          scope: "@magcartaai"
+
+      - name: Download validated release artifacts
+        # Select by the immutable artifact id captured in the build job, not by name.
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-artifacts
+          # artifact-ids (no name) takes the multi-artifact path and would otherwise extract into
+          # path/<artifact-name>/; merge-multiple flattens into path/ so the digests line up.
+          merge-multiple: true
+
+      - name: Verify artifact digests
+        # The publish job executes no package code; the only input is the digest-verified
+        # tarball. Compare against the build job's digest OUTPUTS — not the artifact's own
+        # bundled SHA256SUMS, which would be circular. Any mismatch means the bytes differ from
+        # what the secretless build job sealed, so abort: the artifact transfer is the trust
+        # boundary.
+        working-directory: .
+        env:
+          AI_PINNED: ${{ needs.build.outputs.ai-sha256 }}
+          AGENT_PINNED: ${{ needs.build.outputs.agent-sha256 }}
+        run: |
+          AI_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" | awk '{print $1}')"
+          AGENT_NOW="$(shasum -a 256 "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" | awk '{print $1}')"
+          if [ "$AI_NOW" != "$AI_PINNED" ] || [ "$AGENT_NOW" != "$AGENT_PINNED" ]; then
+            echo "artifact digests do not match the build job outputs — refusing to publish" >&2; exit 1
+          fi
+          echo "artifact digests match build-job outputs"
+          # Assert each tarball's exact name+version before any token-bearing publish step. The
+          # digest already pins the bytes, so this is defense-in-depth, but it makes the identity
+          # check explicit and local to the publish job rather than relying on the validate job.
+          AI_MANIFEST="$(tar -xzOf "$RUNNER_TEMP/release-artifacts/pi-ai.tgz" package/package.json)"
+          AGENT_MANIFEST="$(tar -xzOf "$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz" package/package.json)"
+          AI_NAME="$(echo "$AI_MANIFEST" | node -p "JSON.parse(require('fs').readFileSync(0)).name")"
+          AGENT_NAME="$(echo "$AGENT_MANIFEST" | node -p "JSON.parse(require('fs').readFileSync(0)).name")"
+          [ "$AI_NAME" = "@magcartaai/pi-ai" ] || { echo "pi-ai tarball name is '$AI_NAME', expected @magcartaai/pi-ai" >&2; exit 1; }
+          [ "$AGENT_NAME" = "@magcartaai/pi-agent-core" ] || { echo "agent tarball name is '$AGENT_NAME', expected @magcartaai/pi-agent-core" >&2; exit 1; }
+          AI_VER="$(echo "$AI_MANIFEST" | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          AGENT_VER="$(echo "$AGENT_MANIFEST" | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          EXPECTED_VERSION="${{ needs.build.outputs.version }}"
+          [ "$AI_VER" = "$EXPECTED_VERSION" ] || { echo "pi-ai version '$AI_VER' != gated version '$EXPECTED_VERSION'" >&2; exit 1; }
+          [ "$AGENT_VER" = "$EXPECTED_VERSION" ] || { echo "agent version '$AGENT_VER' != gated version '$EXPECTED_VERSION'" >&2; exit 1; }
+          echo "names and versions verified: @magcartaai/pi-ai + @magcartaai/pi-agent-core @ $EXPECTED_VERSION"
+
+      - name: Publish pi-ai
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          BASH_ENV: ""
+          ENV: ""
+          LD_PRELOAD: ""
+          LD_AUDIT: ""
+          LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
+          NODE_PATH: ""
+        run: |
+          # This job never ran build/test, so PATH is already the runner default; no GITHUB_PATH
+          # entries from package code can exist here. Publish the digest-verified tarball.
+          TGZ="$RUNNER_TEMP/release-artifacts/pi-ai.tgz"
+          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          # Skip only if this exact version is already published AND its registry integrity
+          # matches our validated tarball byte for byte. A name+version match alone is not
+          # enough: a pre-published different pi-ai tarball under the same version must not be
+          # silently treated as our validated artifact. npm integrity is sha512-<base64>;
+          # derive it directly with openssl (deterministic, no dependency on ssri resolution).
+          LOCAL_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
+          if npm view "@magcartaai/pi-ai@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
+            # The version exists. Now the integrity lookup MUST succeed and MUST match — a
+            # failed/empty lookup (auth blip, network) must not silently skip the comparison,
+            # so no || true here: require a nonempty value that equals our validated digest.
+            REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-ai@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null)"
+            if [ -z "$REMOTE_INTEGRITY" ]; then
+              echo "pi-ai@$VER is published but its registry integrity could not be read — refusing to skip without a digest comparison" >&2
+              exit 1
+            fi
+            if [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
+              echo "pi-ai@$VER already published but its registry digest differs from the validated tarball — refusing to treat unvalidated bytes as this release" >&2
+              exit 1
+            fi
+            echo "pi-ai@$VER already published with matching digest — skipping (idempotent retry)"
+          else
+            npm publish "$TGZ" --access restricted --ignore-scripts
+          fi
+
+      - name: Publish pi-agent-core
+        # pi-ai must already be in the registry: the agent's dependency resolves there.
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          BASH_ENV: ""
+          ENV: ""
+          LD_PRELOAD: ""
+          LD_AUDIT: ""
+          LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
+          NODE_PATH: ""
+        run: |
+          TGZ="$RUNNER_TEMP/release-artifacts/pi-agent-core.tgz"
+          VER="$(tar -xzOf "$TGZ" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")"
+          # Same digest discipline as pi-ai: skip only when the already-published version's
+          # registry integrity matches the validated tarball byte for byte.
+          LOCAL_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
+          if npm view "@magcartaai/pi-agent-core@$VER" version --registry=https://npm.pkg.github.com 2>/dev/null | grep -q .; then
+            # Require a successful nonempty integrity read and an exact match — no || true, so a
+            # failed lookup cannot silently skip the digest comparison.
+            REMOTE_INTEGRITY="$(npm view "@magcartaai/pi-agent-core@$VER" dist.integrity --registry=https://npm.pkg.github.com 2>/dev/null)"
+            if [ -z "$REMOTE_INTEGRITY" ]; then
+              echo "pi-agent-core@$VER is published but its registry integrity could not be read — refusing to skip without a digest comparison" >&2
+              exit 1
+            fi
+            if [ "$REMOTE_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
+              echo "pi-agent-core@$VER already published but its registry digest differs from the validated tarball — refusing to treat unvalidated bytes as this release" >&2
+              exit 1
+            fi
+            echo "pi-agent-core@$VER already published with matching digest — skipping (idempotent retry)"
+          else
+            npm publish "$TGZ" --access restricted --ignore-scripts
+          fi
