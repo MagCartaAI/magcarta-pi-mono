@@ -56,7 +56,7 @@ jobs:
           # magcarta-contracts is a private repo; the default github.token is scoped only to
           # this repo, so the cross-repo read needs the packages PAT. persist-credentials:
           # false keeps that token out of the checked-out git config.
-          token: ${{ secrets.PACKAGES_TOKEN }}
+          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -195,7 +195,7 @@ jobs:
           repository: MagCartaAI/magcarta-contracts
           ref: 0b7d0f83538193322da90134869878c5f513a2d7
           path: .publish-helpers
-          token: ${{ secrets.PACKAGES_TOKEN }}
+          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
           persist-credentials: false
 
       - name: Set up Node.js
