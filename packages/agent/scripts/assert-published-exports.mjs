@@ -7,7 +7,7 @@
 // hardcoded path) and imports the runtime root. No build, no network. Exit non-zero naming
 // every miss. Never prints environment values.
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const pkgRoot = resolve(process.argv[2] || process.cwd());
@@ -28,13 +28,19 @@ try {
 // A target must stay inside the package: a manifest entry like "../../workspace/payload.mjs"
 // would otherwise resolve outside pkgRoot and import attacker-controlled code. Require a
 // "./"-prefixed, non-escaping target and reject anything that resolves outside the root.
+// Containment is tested with path.relative + path.sep, not a forward-slash prefix: on Windows
+// resolve() produces backslashes, so a naive `abs.startsWith(pkgRoot + "/")` rejects every
+// valid target.
 function resolveContainedTarget(rel, label) {
   if (typeof rel !== "string" || !rel.startsWith("./")) {
     fail(`${label} target is not a './'-relative path: ${rel}`);
     return null;
   }
   const abs = resolve(pkgRoot, rel);
-  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + "/")) {
+  // Escape = the resolved path is the parent of, or sibling to, the root. path.relative yields
+  // a leading ".." (or an absolute path on a different drive) for anything outside pkgRoot.
+  const relToRoot = relative(pkgRoot, abs);
+  if (relToRoot.startsWith("..") || isAbsolute(relToRoot)) {
     fail(`${label} target escapes the package root: ${rel}`);
     return null;
   }

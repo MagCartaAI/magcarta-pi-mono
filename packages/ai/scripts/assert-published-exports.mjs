@@ -8,7 +8,7 @@
 // symbol Type (the typebox namespace) on the node root entry. No build, no network. Exit
 // non-zero naming every miss. Never prints environment values.
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const pkgRoot = resolve(process.argv[2] || process.cwd());
@@ -63,7 +63,11 @@ function resolveContainedTarget(rel, label) {
     return null;
   }
   const abs = resolve(pkgRoot, rel);
-  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + "/")) {
+  // Escape test uses path.relative, not a forward-slash prefix: on Windows resolve() produces
+  // backslashes, so a naive prefix comparison rejects every valid target. A leading ".." (or an
+  // absolute path on a different drive) means the target resolves outside pkgRoot.
+  const relToRoot = relative(pkgRoot, abs);
+  if (relToRoot.startsWith("..") || isAbsolute(relToRoot)) {
     fail(`${label} target escapes the package root: ${rel}`);
     return null;
   }
